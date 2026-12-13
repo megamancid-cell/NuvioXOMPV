@@ -34,6 +34,7 @@ targets:
         CURRENT_PROJECT_VERSION: "1"
         SWIFT_VERSION: "5.10"
         TARGETED_DEVICE_FAMILY: "1"
+        INFOPLIST_KEY_UILaunchScreen_Generation: "YES"
         IPHONEOS_DEPLOYMENT_TARGET: "17.0"
         ENABLE_BITCODE: "NO"
         CODE_SIGNING_ALLOWED: "NO"
