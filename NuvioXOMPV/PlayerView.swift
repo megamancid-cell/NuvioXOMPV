@@ -199,7 +199,7 @@ final class PlayerController: ObservableObject {
         self.mpvController = mpv
         mpv.setSpeed(self.defaultSpeed)
         mpv.setVolume(self.volumeMultiplier)
-        mpv.loadFile(url.absoluteString, audioUrl: nil, headers: reqHeaders, subtitles: nil)
+        mpv.loadFile(url.absoluteString, audioUrl: nil, requestHeaders: reqHeaders, subtitles: [])
         self.requestPiPToggle = { [weak mpv] in
             mpv?.startPictureInPicture()
         }

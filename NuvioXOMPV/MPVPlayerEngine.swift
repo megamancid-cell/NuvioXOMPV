@@ -1,4 +1,5 @@
 import Foundation
+import Combine
 import os
 import UIKit
 import AVFoundation
@@ -27,6 +28,119 @@ protocol PlayerSystemControlHandler: AnyObject {
     func handleSetPlaying(playing: Bool) -> Bool
     func handleSeekTo(positionMs: Int64) -> Bool
     func handleSeekBy(offsetMs: Int64) -> Bool
+}
+
+let nuvioPlayerImmersiveSystemUIVisibilityDidChange = Notification.Name("nuvioPlayerImmersiveSystemUIVisibilityDidChange")
+let nuvioPlayerImmersiveSystemUIVisibleKey = "visible"
+
+@MainActor
+final class SystemUI: ObservableObject {
+    static let shared = SystemUI()
+    private init() {}
+
+    private(set) weak var activePlayer: UIViewController?
+    @Published private(set) var isPlayerImmersive = false
+    @Published private(set) var pictureInPictureMessage: String?
+
+    func playerDidBecomeVisible(_ player: UIViewController) {
+        guard activePlayer !== player else { return }
+        activePlayer = player
+        pictureInPictureMessage = nil
+        isPlayerImmersive = true
+        refresh()
+    }
+
+    func playerDidBecomeHidden(_ player: UIViewController) {
+        guard activePlayer === player || activePlayer == nil else { return }
+        activePlayer = nil
+        isPlayerImmersive = false
+        pictureInPictureMessage = nil
+        refresh()
+    }
+
+    func setPictureInPicturePlaceholder(_ player: UIViewController, visible: Bool) {
+        guard activePlayer === player else { return }
+        pictureInPictureMessage = visible ? "Playing in Picture in Picture" : nil
+    }
+
+    func refresh() {
+        for scene in UIApplication.shared.connectedScenes {
+            guard let windowScene = scene as? UIWindowScene else { continue }
+            for window in windowScene.windows {
+                guard let root = window.rootViewController else { continue }
+                markNeedsUpdate(root)
+            }
+        }
+    }
+
+    private func markNeedsUpdate(_ controller: UIViewController) {
+        controller.setNeedsUpdateOfHomeIndicatorAutoHidden()
+        controller.setNeedsUpdateOfScreenEdgesDeferringSystemGestures()
+        controller.setNeedsStatusBarAppearanceUpdate()
+        for child in controller.children {
+            markNeedsUpdate(child)
+        }
+        if let presented = controller.presentedViewController {
+            markNeedsUpdate(presented)
+        }
+    }
+}
+
+@MainActor
+final class PlayerPictureInPictureParking {
+    static let shared = PlayerPictureInPictureParking()
+    private init() {}
+
+    private(set) weak var parkedPlayer: MPVPlayerViewController?
+
+    var hasParkedPlayer: Bool { parkedPlayer != nil }
+
+    func isParked(player: MPVPlayerViewController) -> Bool {
+        parkedPlayer === player
+    }
+
+    func park(player: MPVPlayerViewController) -> Bool {
+        parkedPlayer = player
+        return true
+    }
+
+    func closeParked() {
+        parkedPlayer = nil
+    }
+
+    func restore(player: MPVPlayerViewController, completion: @escaping (Bool) -> Void) -> Bool {
+        guard parkedPlayer === player else { return false }
+        parkedPlayer = nil
+        completion(true)
+        return true
+    }
+}
+
+final class SubtitleRendering {
+    static let shared = SubtitleRendering()
+    private init() {}
+
+    func assOverride(codec: String, customizeAss: Bool, assScale: Double) -> String {
+        let lower = codec.lowercased()
+        guard lower.contains("ass") || lower.contains("ssa") else { return "no" }
+        if customizeAss { return "force" }
+        if abs(assScale - 1.0) > 0.001 { return "scale" }
+        return "no"
+    }
+
+    func supportsTextOverlay(codec: String) -> Bool {
+        let lower = codec.lowercased()
+        return !(lower.contains("pgs") || lower.contains("dvd") || lower.contains("dvb") || lower == "xsub")
+    }
+}
+
+final class PlaybackMemoryGuard {
+    static let shared = PlaybackMemoryGuard()
+    private init() {}
+
+    func onLowMemoryHighResolutionPlayback(availableMb: Int32) {
+        InAppLogBridge.shared.warn(tag: "MPV/iOS", message: "Low memory high-res playback guard triggered (\(availableMb) MB available)")
+    }
 }
 
 struct PluginSubtitle {
@@ -2872,9 +2986,6 @@ final class MPVPlayerViewController: UIViewController {
             controller.setNeedsUpdateOfHomeIndicatorAutoHidden()
             controller.setNeedsUpdateOfScreenEdgesDeferringSystemGestures()
             controller.setNeedsStatusBarAppearanceUpdate()
-            if let rootController = controller as? RootComposeViewController {
-                rootController.refreshImmersiveSystemUI()
-            }
             currentParent = controller.parent
         }
     }
