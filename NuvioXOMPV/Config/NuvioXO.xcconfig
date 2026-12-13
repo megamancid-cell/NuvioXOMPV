@@ -1,0 +1,11 @@
+// NuvioXO Build & Backend Configuration
+PRODUCT_NAME = NuvioXO
+MARKETING_VERSION = 1.0.0
+CURRENT_PROJECT_VERSION = 1
+IPHONEOS_DEPLOYMENT_TARGET = 17.0
+SWIFT_VERSION = 5.0
+INFOPLIST_FILE = Resources/Info.plist
+
+// Official Nuvio Backend
+NUVIO_SUPABASE_URL = https://api.nuvio.tv
+NUVIO_SUPABASE_ANON_KEY = sb_publishable_1Clq8rlTVACkdcZuqr6_AD__xUUC_EN

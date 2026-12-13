@@ -1,0 +1,547 @@
+import SwiftUI
+import UIKit
+
+// MARK: - Scroll Collapse Detection (Calibrated, Zero Gesture Interference)
+
+struct ScrollCollapseTracker: ViewModifier {
+    @EnvironmentObject private var store: NuvioXOStore
+    @State private var anchorY: CGFloat = 0
+    @State private var prevY: CGFloat = 0
+    @State private var lastToggleTime: Date = .distantPast
+
+    func body(content: Content) -> some View {
+        if #available(iOS 18.0, *) {
+            content
+                .onScrollGeometryChange(for: CGFloat.self) { geo in
+                    geo.contentOffset.y + geo.contentInsets.top
+                } action: { _, newY in
+                    guard store.collapsibleTabBarEnabled, store.tabBarModeRaw == "Morphed" else {
+                        if store.isTabBarCollapsed { store.isTabBarCollapsed = false }
+                        return
+                    }
+
+                    let step = newY - prevY
+                    if (step > 1 && newY < anchorY) || (step < -1 && newY > anchorY) {
+                        anchorY = prevY
+                    }
+                    prevY = newY
+
+                    let now = Date()
+                    guard now.timeIntervalSince(lastToggleTime) > 0.35 else { return }
+
+                    let delta = newY - anchorY
+                    if newY <= 18 {
+                        if store.isTabBarCollapsed {
+                            lastToggleTime = now
+                            withAnimation(.spring(response: 0.34, dampingFraction: 0.84)) {
+                                store.isTabBarCollapsed = false
+                            }
+                        }
+                        anchorY = newY
+                    } else if newY > 70 && delta > 55 && !store.isTabBarCollapsed {
+                        lastToggleTime = now
+                        anchorY = newY
+                        withAnimation(.spring(response: 0.34, dampingFraction: 0.84)) {
+                            store.isTabBarCollapsed = true
+                        }
+                    } else if delta < -45 && store.isTabBarCollapsed {
+                        lastToggleTime = now
+                        anchorY = newY
+                        withAnimation(.spring(response: 0.34, dampingFraction: 0.84)) {
+                            store.isTabBarCollapsed = false
+                        }
+                    }
+                }
+        } else {
+            content
+        }
+    }
+}
+
+extension View {
+    func xoTrackScrollCollapse() -> some View {
+        modifier(ScrollCollapseTracker())
+    }
+}
+
+// MARK: - Root Tab View
+
+struct RootTabView: View {
+    @EnvironmentObject private var store: NuvioXOStore
+    @State private var selectedTab: AppTab = .home
+    @State private var visitedTabs: Set<AppTab> = [.home]
+    @Namespace private var heroNamespace
+
+    var body: some View {
+        ZStack(alignment: .bottom) {
+            ZStack {
+                ForEach(AppTab.allCases) { tab in
+                    if visitedTabs.contains(tab) || selectedTab == tab {
+                        tabContent(for: tab)
+                            .opacity(selectedTab == tab ? 1 : 0)
+                            .allowsHitTesting(selectedTab == tab)
+                            .zIndex(selectedTab == tab ? 1 : 0)
+                            .accessibilityHidden(selectedTab != tab)
+                    }
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .onChange(of: selectedTab) { _, newTab in
+                if !visitedTabs.contains(newTab) {
+                    visitedTabs.insert(newTab)
+                }
+                if store.isTabBarCollapsed {
+                    withAnimation(.spring(response: 0.34, dampingFraction: 0.82)) {
+                        store.isTabBarCollapsed = false
+                    }
+                }
+            }
+
+            VStack(spacing: 10) {
+                if let session = store.activeSession, !store.isPlayerPresented {
+                    DockedMiniPlayerBar(session: session)
+                        .padding(.horizontal, 16)
+                        .transition(.move(edge: .bottom).combined(with: .opacity))
+                }
+
+                if store.activeDetailCount == 0 {
+                    FloatingLiquidNavBar(
+                        selectedTab: $selectedTab,
+                        isCollapsed: (store.tabBarModeRaw == "Morphed") && store.collapsibleTabBarEnabled && store.isTabBarCollapsed,
+                        isDocked: store.tabBarModeRaw == "Docked"
+                    )
+                    .padding(.horizontal, store.tabBarModeRaw == "Docked" ? 0 : 16)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+                }
+            }
+            .padding(.bottom, 6)
+            .animation(.spring(response: 0.36, dampingFraction: 0.86), value: store.activeDetailCount)
+        }
+        .fullScreenCover(isPresented: $store.isPlayerPresented) {
+            if let session = store.activeSession {
+                PlayerView(session: session)
+                    .id(session.id)
+                    .environmentObject(store)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func tabContent(for tab: AppTab) -> some View {
+        switch tab {
+        case .home:
+            NavigationStack { HomeView(namespace: heroNamespace) }
+        case .search:
+            NavigationStack { SearchView(namespace: heroNamespace) }
+        case .library:
+            NavigationStack { LibraryView(namespace: heroNamespace) }
+        case .shuffle:
+            NavigationStack { ShuffleView(namespace: heroNamespace) }
+        case .settings:
+            NavigationStack { SettingsView() }
+        }
+    }
+}
+
+// MARK: - Collapsible Floating Liquid Glass Tab Bar with Fluid Scrubbing Lens
+
+private struct FloatingLiquidNavBar: View {
+    @EnvironmentObject private var store: NuvioXOStore
+    @Binding var selectedTab: AppTab
+    let isCollapsed: Bool
+    let isDocked: Bool
+
+    @State private var isDraggingExpanded: Bool = false
+    @State private var hoveredIdx: Int? = nil
+    @State private var dragLocationX: CGFloat? = nil
+    @State private var isDraggingMini: Bool = false
+    @State private var miniHoveredTab: AppTab?
+    @State private var miniDragX: CGFloat = 0
+    @State private var expandedWidth: CGFloat = 320
+
+    private let tabs = AppTab.allCases
+
+    var body: some View {
+        if isCollapsed {
+            ZStack(alignment: .bottomLeading) {
+                if isDraggingMini {
+                    miniScrubberMagnifier
+                        .offset(y: -60)
+                        .transition(.scale(scale: 0.85).combined(with: .opacity))
+                }
+
+                HStack(spacing: 10) {
+                    miniPillButton
+
+                    Spacer()
+
+                    Button {
+                        UIImpactFeedbackGenerator(style: .soft).impactOccurred()
+                        withAnimation(.spring(response: 0.36, dampingFraction: 0.80)) {
+                            selectedTab = .search
+                            store.isTabBarCollapsed = false
+                        }
+                    } label: {
+                        ZStack {
+                            Circle()
+                                .fill(.ultraThinMaterial)
+                            Circle()
+                                .fill(
+                                    LinearGradient(
+                                        colors: [Color.white.opacity(0.28), Color.white.opacity(0.04), store.theme.accent.opacity(0.14)],
+                                        startPoint: .topLeading,
+                                        endPoint: .bottomTrailing
+                                    )
+                                )
+                            Circle()
+                                .strokeBorder(
+                                    LinearGradient(
+                                        colors: [Color.white.opacity(0.75), Color.white.opacity(0.12), Color.white.opacity(0.35)],
+                                        startPoint: .topLeading,
+                                        endPoint: .bottomTrailing
+                                    ),
+                                    lineWidth: 1.0
+                                )
+                            Image(systemName: "magnifyingglass")
+                                .font(.system(size: 16, weight: .semibold))
+                                .foregroundStyle(.white)
+                                .shadow(color: .black.opacity(0.25), radius: 2, y: 1)
+                        }
+                        .frame(width: 44, height: 44)
+                        .shadow(color: .black.opacity(0.32), radius: 10, y: 4)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .shadow(color: .black.opacity(0.40), radius: 14, y: 6)
+            .transition(.scale(scale: 0.94).combined(with: .opacity))
+        } else {
+            expandedBar
+                .transition(.scale(scale: 0.96).combined(with: .opacity))
+        }
+    }
+
+    private var miniPillButton: some View {
+        HStack(spacing: 8) {
+            Image(systemName: (miniHoveredTab ?? selectedTab).systemImage)
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(store.theme.accent)
+            Text((miniHoveredTab ?? selectedTab).rawValue)
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(.white)
+            Image(systemName: isDraggingMini ? "arrow.left.and.right" : "chevron.up")
+                .font(.caption2.weight(.bold))
+                .foregroundStyle(.white.opacity(0.6))
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 11)
+        .xoLiquidGlass(enabled: store.glassUIEnabled, style: store.glassStyle, cornerRadius: 99)
+        .scaleEffect(isDraggingMini ? 1.04 : 1.0)
+        .onTapGesture {
+            withAnimation(.spring(response: 0.34, dampingFraction: 0.82)) {
+                store.isTabBarCollapsed = false
+            }
+        }
+        .highPriorityGesture(
+            DragGesture(minimumDistance: 4, coordinateSpace: .local)
+                .onChanged { value in
+                    if !isDraggingMini {
+                        withAnimation(.spring(response: 0.25, dampingFraction: 0.8)) {
+                            isDraggingMini = true
+                        }
+                    }
+                    let scrubberWidth: CGFloat = 270
+                    let clampedX = min(max(value.location.x, 0), scrubberWidth)
+                    miniDragX = clampedX
+                    let idx = min(max(Int((clampedX / scrubberWidth) * CGFloat(tabs.count)), 0), tabs.count - 1)
+                    let target = tabs[idx]
+                    if miniHoveredTab != target {
+                        miniHoveredTab = target
+                        UISelectionFeedbackGenerator().selectionChanged()
+                    }
+                }
+                .onEnded { _ in
+                    if let target = miniHoveredTab {
+                        withAnimation(.spring(response: 0.28, dampingFraction: 0.82)) {
+                            selectedTab = target
+                        }
+                    }
+                    withAnimation(.spring(response: 0.25, dampingFraction: 0.85)) {
+                        isDraggingMini = false
+                        miniHoveredTab = nil
+                    }
+                }
+        )
+    }
+
+    private var miniScrubberMagnifier: some View {
+        let scrubberWidth: CGFloat = 270
+        let itemWidth = scrubberWidth / CGFloat(tabs.count)
+        let activeIdx = tabs.firstIndex(of: miniHoveredTab ?? selectedTab) ?? 0
+
+        return ZStack(alignment: .leading) {
+            Capsule(style: .continuous)
+                .fill(.ultraThinMaterial)
+                .frame(width: scrubberWidth, height: 54)
+                .overlay(
+                    Capsule(style: .continuous)
+                        .strokeBorder(
+                            LinearGradient(
+                                colors: [.white.opacity(0.45), .white.opacity(0.10), .white.opacity(0.32)],
+                                startPoint: .topLeading,
+                                endPoint: .bottomTrailing
+                            ),
+                            lineWidth: 1.0
+                        )
+                )
+                .shadow(color: .black.opacity(0.45), radius: 16, y: 6)
+
+            Capsule(style: .continuous)
+                .fill(.ultraThinMaterial)
+                .overlay(
+                    Capsule(style: .continuous)
+                        .fill(
+                            LinearGradient(
+                                colors: [Color.white.opacity(0.38), Color.white.opacity(0.08), store.theme.accent.opacity(0.22)],
+                                startPoint: .top,
+                                endPoint: .bottom
+                            )
+                        )
+                )
+                .overlay(
+                    Capsule(style: .continuous)
+                        .strokeBorder(
+                            LinearGradient(
+                                colors: [Color.white.opacity(0.92), Color.white.opacity(0.18), Color.white.opacity(0.45)],
+                                startPoint: .topLeading,
+                                endPoint: .bottomTrailing
+                            ),
+                            lineWidth: 1.25
+                        )
+                )
+                .frame(width: itemWidth + 10, height: 48)
+                .scaleEffect(1.14)
+                .shadow(color: store.theme.accent.opacity(0.38), radius: 12, y: 3)
+                .animation(.interactiveSpring(response: 0.22, dampingFraction: 0.84), value: activeIdx)
+                .offset(x: {
+                    let lensW = itemWidth + 8
+                    if isDraggingMini {
+                        return min(max(miniDragX - lensW * 0.5, -2), scrubberWidth - lensW + 2)
+                    }
+                    return CGFloat(activeIdx) * itemWidth - 4
+                }())
+
+            HStack(spacing: 0) {
+                ForEach(Array(tabs.enumerated()), id: \.element.id) { idx, tab in
+                    let hovered = idx == activeIdx
+                    VStack(spacing: 2) {
+                        Image(systemName: tab.systemImage)
+                            .font(.system(size: hovered ? 18 : 14, weight: hovered ? .bold : .medium))
+                        Text(tab.rawValue)
+                            .font(.system(size: 8.5, weight: hovered ? .bold : .medium))
+                    }
+                    .foregroundStyle(hovered ? .white : .white.opacity(0.65))
+                    .frame(width: itemWidth, height: 54)
+                    .scaleEffect(hovered ? 1.10 : 1.0)
+                    .animation(.spring(response: 0.22, dampingFraction: 0.78), value: hovered)
+                }
+            }
+        }
+        .frame(width: scrubberWidth, height: 54)
+    }
+
+    private func indexForX(_ x: CGFloat) -> Int {
+        let usable = max(expandedWidth - 16, 200)
+        let relX = min(max(x - 8, 0), usable - 0.01)
+        return min(max(Int((relX / usable) * CGFloat(tabs.count)), 0), tabs.count - 1)
+    }
+
+    private var expandedBar: some View {
+        let selectedIdx = tabs.firstIndex(of: selectedTab) ?? 0
+        let activeIdx = isDraggingExpanded ? (hoveredIdx ?? selectedIdx) : selectedIdx
+        let usableWidth = max(expandedWidth - 16, 200)
+        let slotWidth = usableWidth / CGFloat(tabs.count)
+        let pillWidth = isDraggingExpanded ? (slotWidth + 10) : max(slotWidth - 2, 40)
+        let pillHeight: CGFloat = isDraggingExpanded ? 48 : 46
+
+        let pillOffsetX: CGFloat = {
+            if isDraggingExpanded, let dx = dragLocationX {
+                let minX: CGFloat = 4
+                let maxX = max(minX, expandedWidth - pillWidth - 4)
+                return min(max(dx - pillWidth * 0.5, minX), maxX)
+            }
+            return 8 + CGFloat(selectedIdx) * slotWidth + (slotWidth - pillWidth) * 0.5
+        }()
+
+        return ZStack(alignment: .leading) {
+            // Single Unified Morphing Pill (Resting <-> Fluid Dragging Lens)
+            Capsule(style: .continuous)
+                .fill(isDraggingExpanded ? AnyShapeStyle(.ultraThinMaterial) : AnyShapeStyle(Color.white.opacity(0.12)))
+                .overlay(
+                    Capsule(style: .continuous)
+                        .fill(Color.white.opacity(isDraggingExpanded ? 0.22 : 0.0))
+                )
+                .overlay(
+                    Capsule(style: .continuous)
+                        .fill(store.theme.accent.opacity(isDraggingExpanded ? 0.24 : 0.0))
+                )
+                .overlay(
+                    Capsule(style: .continuous)
+                        .strokeBorder(
+                            LinearGradient(
+                                colors: [
+                                    .white.opacity(isDraggingExpanded ? 0.90 : 0.14),
+                                    .white.opacity(isDraggingExpanded ? 0.28 : 0.04)
+                                ],
+                                startPoint: .top,
+                                endPoint: .bottom
+                            ),
+                            lineWidth: isDraggingExpanded ? 1.3 : 0.7
+                        )
+                )
+                .frame(width: pillWidth, height: pillHeight)
+                .scaleEffect(isDraggingExpanded ? 1.12 : 1.0)
+                .shadow(color: isDraggingExpanded ? store.theme.accent.opacity(0.36) : .clear, radius: 12, y: 2)
+                .offset(x: pillOffsetX)
+                .animation(isDraggingExpanded ? nil : .spring(response: 0.30, dampingFraction: 0.82), value: selectedIdx)
+                .animation(.spring(response: 0.26, dampingFraction: 0.82), value: isDraggingExpanded)
+                .allowsHitTesting(false)
+
+            // Non-competing Tab Slots (handled by single unified DragGesture(minimumDistance: 0))
+            HStack(spacing: 0) {
+                ForEach(Array(tabs.enumerated()), id: \.element.id) { idx, tab in
+                    let isSelected = idx == activeIdx
+                    VStack(spacing: 3) {
+                        Image(systemName: tab.systemImage)
+                            .font(.system(size: isDraggingExpanded && isSelected ? 17 : 15, weight: isSelected ? .bold : .medium))
+                        Text(tab.rawValue)
+                            .font(.system(size: 9.5, weight: isSelected ? .semibold : .medium))
+                            .lineLimit(1)
+                    }
+                    .foregroundStyle(isSelected ? store.theme.accent : .white.opacity(0.68))
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 8)
+                    .scaleEffect(isDraggingExpanded && isSelected ? 1.14 : 1.0)
+                    .contentShape(Rectangle())
+                }
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 5)
+        }
+        .contentShape(Rectangle())
+        .background(
+            GeometryReader { geo in
+                Color.clear
+                    .onAppear { expandedWidth = geo.size.width }
+                    .onChange(of: geo.size.width) { _, w in expandedWidth = w }
+            }
+        )
+        .xoLiquidGlass(enabled: store.glassUIEnabled, style: store.glassStyle, cornerRadius: isDocked ? 0 : 28)
+        .shadow(color: .black.opacity(0.45), radius: 16, y: 6)
+        .gesture(
+            DragGesture(minimumDistance: 0, coordinateSpace: .local)
+                .onChanged { value in
+                    let horizontalMovement = abs(value.translation.width)
+                    let verticalMovement = abs(value.translation.height)
+                    let idx = indexForX(value.location.x)
+
+                    if isDraggingExpanded || (horizontalMovement >= 5 && horizontalMovement >= verticalMovement * 0.65) {
+                        if !isDraggingExpanded {
+                            withAnimation(.interactiveSpring(response: 0.16, dampingFraction: 0.86)) {
+                                isDraggingExpanded = true
+                            }
+                        }
+                        // Direct 1:1 tracking without spring lag during active scrub
+                        dragLocationX = value.location.x
+                        if hoveredIdx != idx {
+                            withAnimation(.interactiveSpring(response: 0.14, dampingFraction: 0.85)) {
+                                hoveredIdx = idx
+                            }
+                            UISelectionFeedbackGenerator().selectionChanged()
+                        }
+                    }
+                }
+                .onEnded { value in
+                    let idx = hoveredIdx ?? indexForX(value.location.x)
+                    let targetTab = tabs[idx]
+
+                    if isDraggingExpanded {
+                        withAnimation(.spring(response: 0.24, dampingFraction: 0.86)) {
+                            selectedTab = targetTab
+                            isDraggingExpanded = false
+                            dragLocationX = nil
+                            hoveredIdx = nil
+                        }
+                    } else if store.collapsibleTabBarEnabled && value.translation.height > 16 {
+                        withAnimation(.spring(response: 0.28, dampingFraction: 0.82)) {
+                            store.isTabBarCollapsed = true
+                        }
+                    } else {
+                        withAnimation(.spring(response: 0.24, dampingFraction: 0.86)) {
+                            selectedTab = targetTab
+                        }
+                    }
+                }
+        )
+    }
+}
+
+private struct DockedMiniPlayerBar: View {
+    @EnvironmentObject private var store: NuvioXOStore
+    let session: PlaybackSession
+
+    var body: some View {
+        HStack(spacing: 12) {
+            Button {
+                store.isPlayerPresented = true
+            } label: {
+                HStack(spacing: 10) {
+                    Image(systemName: "play.tv.fill")
+                        .font(.title3)
+                        .foregroundStyle(store.theme.accent)
+
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(session.title)
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.white)
+                            .lineLimit(1)
+                        if let sub = session.subtitle {
+                            Text(sub)
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                        }
+                    }
+                }
+            }
+            .buttonStyle(.plain)
+
+            Spacer()
+
+            Button {
+                store.isPlayerPresented = true
+            } label: {
+                Image(systemName: "arrow.up.left.and.arrow.down.right")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.white)
+                    .padding(8)
+            }
+
+            Button {
+                withAnimation(.snappy) {
+                    store.activeSession = nil
+                    store.isMiniPlayerPlaying = false
+                }
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                    .padding(8)
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .xoLiquidGlass(enabled: store.glassUIEnabled, style: store.glassStyle, cornerRadius: 20)
+        .shadow(color: .black.opacity(0.45), radius: 14, y: 6)
+    }
+}
