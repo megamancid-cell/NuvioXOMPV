@@ -20,10 +20,6 @@ targets:
         excludes:
           - Config/**
           - Resources/Info.plist
-      - path: NuvioXOMPV/Resources
-        type: group
-        excludes:
-          - Info.plist
     info:
       path: NuvioXOMPV/Resources/Info.plist
     settings:
