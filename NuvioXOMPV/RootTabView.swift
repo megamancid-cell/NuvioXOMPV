@@ -15,39 +15,39 @@ struct ScrollCollapseTracker: ViewModifier {
                 .onScrollGeometryChange(for: CGFloat.self) { geo in
                     geo.contentOffset.y + geo.contentInsets.top
                 } action: { _, newY in
-                    guard store.collapsibleTabBarEnabled, store.tabBarModeRaw == "Morphed" else {
+                    guard store.collapsibleTabBarEnabled, store.tabBarModeRaw != "Docked" else {
                         if store.isTabBarCollapsed { store.isTabBarCollapsed = false }
                         return
                     }
 
                     let step = newY - prevY
-                    if (step > 1 && newY < anchorY) || (step < -1 && newY > anchorY) {
+                    if (step > 0.5 && newY < anchorY) || (step < -0.5 && newY > anchorY) {
                         anchorY = prevY
                     }
                     prevY = newY
 
                     let now = Date()
-                    guard now.timeIntervalSince(lastToggleTime) > 0.35 else { return }
+                    guard now.timeIntervalSince(lastToggleTime) > 0.16 else { return }
 
                     let delta = newY - anchorY
-                    if newY <= 18 {
+                    if newY <= 12 {
                         if store.isTabBarCollapsed {
                             lastToggleTime = now
-                            withAnimation(.spring(response: 0.34, dampingFraction: 0.84)) {
+                            withAnimation(.spring(response: 0.32, dampingFraction: 0.76)) {
                                 store.isTabBarCollapsed = false
                             }
                         }
                         anchorY = newY
-                    } else if newY > 70 && delta > 55 && !store.isTabBarCollapsed {
+                    } else if newY > 24 && delta > 18 && !store.isTabBarCollapsed {
                         lastToggleTime = now
                         anchorY = newY
-                        withAnimation(.spring(response: 0.34, dampingFraction: 0.84)) {
+                        withAnimation(.spring(response: 0.32, dampingFraction: 0.76)) {
                             store.isTabBarCollapsed = true
                         }
-                    } else if delta < -45 && store.isTabBarCollapsed {
+                    } else if delta < -18 && store.isTabBarCollapsed {
                         lastToggleTime = now
                         anchorY = newY
-                        withAnimation(.spring(response: 0.34, dampingFraction: 0.84)) {
+                        withAnimation(.spring(response: 0.32, dampingFraction: 0.76)) {
                             store.isTabBarCollapsed = false
                         }
                     }
@@ -107,7 +107,7 @@ struct RootTabView: View {
                 if store.activeDetailCount == 0 {
                     FloatingLiquidNavBar(
                         selectedTab: $selectedTab,
-                        isCollapsed: (store.tabBarModeRaw == "Morphed") && store.collapsibleTabBarEnabled && store.isTabBarCollapsed,
+                        isCollapsed: (store.tabBarModeRaw != "Docked") && store.collapsibleTabBarEnabled && store.isTabBarCollapsed,
                         isDocked: store.tabBarModeRaw == "Docked"
                     )
                     .padding(.horizontal, store.tabBarModeRaw == "Docked" ? 0 : 16)
@@ -154,6 +154,7 @@ private struct FloatingLiquidNavBar: View {
     @State private var isDraggingExpanded: Bool = false
     @State private var hoveredIdx: Int? = nil
     @State private var dragLocationX: CGFloat? = nil
+    @State private var dragVelocityX: CGFloat = 0
     @State private var isDraggingMini: Bool = false
     @State private var miniHoveredTab: AppTab?
     @State private var miniDragX: CGFloat = 0
@@ -361,67 +362,93 @@ private struct FloatingLiquidNavBar: View {
         let activeIdx = isDraggingExpanded ? (hoveredIdx ?? selectedIdx) : selectedIdx
         let usableWidth = max(expandedWidth - 16, 200)
         let slotWidth = usableWidth / CGFloat(tabs.count)
-        let pillWidth = isDraggingExpanded ? (slotWidth + 10) : max(slotWidth - 2, 40)
-        let pillHeight: CGFloat = isDraggingExpanded ? 48 : 46
+        let pillWidth = isDraggingExpanded ? (slotWidth + 16) : max(slotWidth - 2, 40)
+        let pillHeight: CGFloat = isDraggingExpanded ? 54 : 46
+
+        let speedFactor = isDraggingExpanded ? min(abs(dragVelocityX) / 1400.0, 1.0) : 0.0
+        let lensScaleX: CGFloat = isDraggingExpanded ? (1.18 + speedFactor * 0.16) : 1.0
+        let lensScaleY: CGFloat = isDraggingExpanded ? (1.20 - speedFactor * 0.08) : 1.0
 
         let pillOffsetX: CGFloat = {
             if isDraggingExpanded, let dx = dragLocationX {
-                let minX: CGFloat = 4
-                let maxX = max(minX, expandedWidth - pillWidth - 4)
+                let minX: CGFloat = -2
+                let maxX = max(minX, expandedWidth - pillWidth + 2)
                 return min(max(dx - pillWidth * 0.5, minX), maxX)
             }
             return 8 + CGFloat(selectedIdx) * slotWidth + (slotWidth - pillWidth) * 0.5
         }()
 
         return ZStack(alignment: .leading) {
-            // Single Unified Morphing Pill (Resting <-> Fluid Dragging Lens)
+            // Liquid Glass Magnifying Dragger Lens (flows smoothly with velocity stretch)
             Capsule(style: .continuous)
                 .fill(isDraggingExpanded ? AnyShapeStyle(.ultraThinMaterial) : AnyShapeStyle(Color.white.opacity(0.12)))
                 .overlay(
                     Capsule(style: .continuous)
-                        .fill(Color.white.opacity(isDraggingExpanded ? 0.22 : 0.0))
-                )
-                .overlay(
-                    Capsule(style: .continuous)
-                        .fill(store.theme.accent.opacity(isDraggingExpanded ? 0.24 : 0.0))
+                        .fill(
+                            LinearGradient(
+                                colors: [
+                                    Color.white.opacity(isDraggingExpanded ? 0.34 : 0.04),
+                                    Color.white.opacity(isDraggingExpanded ? 0.06 : 0.0),
+                                    store.theme.accent.opacity(isDraggingExpanded ? 0.22 : 0.0)
+                                ],
+                                startPoint: .top,
+                                endPoint: .bottom
+                            )
+                        )
                 )
                 .overlay(
                     Capsule(style: .continuous)
                         .strokeBorder(
                             LinearGradient(
                                 colors: [
-                                    .white.opacity(isDraggingExpanded ? 0.90 : 0.14),
-                                    .white.opacity(isDraggingExpanded ? 0.28 : 0.04)
+                                    .white.opacity(isDraggingExpanded ? 0.96 : 0.16),
+                                    .white.opacity(isDraggingExpanded ? 0.18 : 0.04),
+                                    .white.opacity(isDraggingExpanded ? 0.58 : 0.08)
                                 ],
-                                startPoint: .top,
-                                endPoint: .bottom
+                                startPoint: .topLeading,
+                                endPoint: .bottomTrailing
                             ),
-                            lineWidth: isDraggingExpanded ? 1.3 : 0.7
+                            lineWidth: isDraggingExpanded ? 1.4 : 0.75
                         )
                 )
                 .frame(width: pillWidth, height: pillHeight)
-                .scaleEffect(isDraggingExpanded ? 1.12 : 1.0)
-                .shadow(color: isDraggingExpanded ? store.theme.accent.opacity(0.36) : .clear, radius: 12, y: 2)
+                .scaleEffect(x: lensScaleX, y: lensScaleY, anchor: .center)
+                .shadow(color: isDraggingExpanded ? .black.opacity(0.35) : .clear, radius: 14, y: 6)
+                .shadow(color: isDraggingExpanded ? store.theme.accent.opacity(0.34) : .clear, radius: 16, y: 2)
                 .offset(x: pillOffsetX)
-                .animation(isDraggingExpanded ? nil : .spring(response: 0.30, dampingFraction: 0.82), value: selectedIdx)
-                .animation(.spring(response: 0.26, dampingFraction: 0.82), value: isDraggingExpanded)
+                .animation(
+                    isDraggingExpanded
+                        ? .interactiveSpring(response: 0.22, dampingFraction: 0.68, blendDuration: 0.1)
+                        : .spring(response: 0.34, dampingFraction: 0.72),
+                    value: pillOffsetX
+                )
+                .animation(.spring(response: 0.26, dampingFraction: 0.68), value: isDraggingExpanded)
+                .animation(.interactiveSpring(response: 0.18, dampingFraction: 0.72), value: speedFactor)
                 .allowsHitTesting(false)
 
-            // Non-competing Tab Slots (handled by single unified DragGesture(minimumDistance: 0))
+            // Tab Slots with continuous loupe magnification as the glass lens passes over them
             HStack(spacing: 0) {
                 ForEach(Array(tabs.enumerated()), id: \.element.id) { idx, tab in
                     let isSelected = idx == activeIdx
+                    let slotCenterX = 8 + (CGFloat(idx) + 0.5) * slotWidth
+                    let proximity: CGFloat = {
+                        guard isDraggingExpanded, let dx = dragLocationX else { return isSelected ? 0.2 : 0 }
+                        return max(0, 1.0 - abs(slotCenterX - dx) / max(slotWidth, 1))
+                    }()
+                    let itemScale: CGFloat = isDraggingExpanded ? (1.0 + proximity * 0.24) : 1.0
+
                     VStack(spacing: 3) {
                         Image(systemName: tab.systemImage)
-                            .font(.system(size: isDraggingExpanded && isSelected ? 17 : 15, weight: isSelected ? .bold : .medium))
+                            .font(.system(size: isDraggingExpanded && proximity > 0.45 ? 17.5 : 15, weight: isSelected ? .bold : .medium))
                         Text(tab.rawValue)
-                            .font(.system(size: 9.5, weight: isSelected ? .semibold : .medium))
+                            .font(.system(size: 9.5, weight: isSelected ? .bold : .medium))
                             .lineLimit(1)
                     }
-                    .foregroundStyle(isSelected ? store.theme.accent : .white.opacity(0.68))
+                    .foregroundStyle(isSelected ? store.theme.accent : .white.opacity(isDraggingExpanded ? (0.62 + Double(proximity) * 0.38) : 0.68))
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 8)
-                    .scaleEffect(isDraggingExpanded && isSelected ? 1.14 : 1.0)
+                    .scaleEffect(itemScale)
+                    .animation(.interactiveSpring(response: 0.20, dampingFraction: 0.70), value: itemScale)
                     .contentShape(Rectangle())
                 }
             }
@@ -445,16 +472,16 @@ private struct FloatingLiquidNavBar: View {
                     let verticalMovement = abs(value.translation.height)
                     let idx = indexForX(value.location.x)
 
-                    if isDraggingExpanded || (horizontalMovement >= 5 && horizontalMovement >= verticalMovement * 0.65) {
+                    if isDraggingExpanded || (horizontalMovement >= 4 && horizontalMovement >= verticalMovement * 0.55) {
                         if !isDraggingExpanded {
-                            withAnimation(.interactiveSpring(response: 0.16, dampingFraction: 0.86)) {
+                            withAnimation(.interactiveSpring(response: 0.24, dampingFraction: 0.68)) {
                                 isDraggingExpanded = true
                             }
                         }
-                        // Direct 1:1 tracking without spring lag during active scrub
                         dragLocationX = value.location.x
+                        dragVelocityX = value.velocity.width
                         if hoveredIdx != idx {
-                            withAnimation(.interactiveSpring(response: 0.14, dampingFraction: 0.85)) {
+                            withAnimation(.interactiveSpring(response: 0.20, dampingFraction: 0.70)) {
                                 hoveredIdx = idx
                             }
                             UISelectionFeedbackGenerator().selectionChanged()
@@ -466,18 +493,19 @@ private struct FloatingLiquidNavBar: View {
                     let targetTab = tabs[idx]
 
                     if isDraggingExpanded {
-                        withAnimation(.spring(response: 0.24, dampingFraction: 0.86)) {
+                        withAnimation(.spring(response: 0.34, dampingFraction: 0.72)) {
                             selectedTab = targetTab
                             isDraggingExpanded = false
                             dragLocationX = nil
+                            dragVelocityX = 0
                             hoveredIdx = nil
                         }
-                    } else if store.collapsibleTabBarEnabled && value.translation.height > 16 {
-                        withAnimation(.spring(response: 0.28, dampingFraction: 0.82)) {
+                    } else if store.collapsibleTabBarEnabled && value.translation.height > 14 {
+                        withAnimation(.spring(response: 0.32, dampingFraction: 0.76)) {
                             store.isTabBarCollapsed = true
                         }
                     } else {
-                        withAnimation(.spring(response: 0.24, dampingFraction: 0.86)) {
+                        withAnimation(.spring(response: 0.32, dampingFraction: 0.74)) {
                             selectedTab = targetTab
                         }
                     }

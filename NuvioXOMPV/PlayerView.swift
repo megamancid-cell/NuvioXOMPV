@@ -102,6 +102,8 @@ final class PlayerController: ObservableObject {
     private var endObserver: NSObjectProtocol?
     private var stallObserver: NSObjectProtocol?
     private var failedObserver: NSObjectProtocol?
+    private var pipStartObserver: NSObjectProtocol?
+    private var pipStopObserver: NSObjectProtocol?
     private var remoteCommandsConfigured: Bool = false
     private var nowPlayingTitle: String = ""
     private var nowPlayingSubtitle: String = ""
@@ -192,6 +194,21 @@ final class PlayerController: ObservableObject {
     }
 
     private func startMPVPlayer(with url: URL, headers reqHeaders: [String: String]) {
+        let assetOptions: [String: Any] = [
+            "AVURLAssetHTTPHeaderFieldsKey": reqHeaders,
+            AVURLAssetAllowsCellularAccessKey: true,
+            AVURLAssetAllowsConstrainedNetworkAccessKey: true,
+            AVURLAssetAllowsExpensiveNetworkAccessKey: true,
+            AVURLAssetPreferPreciseDurationAndTimingKey: false
+        ]
+        let asset = AVURLAsset(url: url, options: assetOptions)
+        let gen = AVAssetImageGenerator(asset: asset)
+        gen.appliesPreferredTrackTransform = true
+        gen.maximumSize = CGSize(width: 240, height: 136)
+        gen.requestedTimeToleranceBefore = CMTime(seconds: 2, preferredTimescale: 600)
+        gen.requestedTimeToleranceAfter = CMTime(seconds: 2, preferredTimescale: 600)
+        self.imageGenerator = gen
+
         self.isHDRStream = false
         self.adaptiveGlassTint = nil
         self.lastGlassSampleTime = .distantPast
@@ -199,9 +216,36 @@ final class PlayerController: ObservableObject {
         self.mpvController = mpv
         mpv.setSpeed(self.defaultSpeed)
         mpv.setVolume(self.volumeMultiplier)
+        if !nowPlayingTitle.isEmpty {
+            mpv.updateNowPlayingMetadata(
+                title: nowPlayingTitle,
+                subtitle: nowPlayingSubtitle.isEmpty ? nil : nowPlayingSubtitle,
+                artworkUrl: nil
+            )
+        }
         mpv.loadFile(url.absoluteString, audioUrl: nil, requestHeaders: reqHeaders, subtitles: [])
         self.requestPiPToggle = { [weak mpv] in
-            mpv?.startPictureInPicture()
+            mpv?.togglePictureInPicture()
+        }
+        if let pipStartObserver { NotificationCenter.default.removeObserver(pipStartObserver) }
+        if let pipStopObserver { NotificationCenter.default.removeObserver(pipStopObserver) }
+        self.pipStartObserver = NotificationCenter.default.addObserver(
+            forName: playerPictureInPictureDidStartNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.isPiPActive = true
+            }
+        }
+        self.pipStopObserver = NotificationCenter.default.addObserver(
+            forName: playerPictureInPictureDidStopNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.isPiPActive = false
+            }
         }
         self.isPlaying = true
     }
@@ -628,11 +672,24 @@ final class PlayerController: ObservableObject {
             NotificationCenter.default.removeObserver(failedObserver)
             self.failedObserver = nil
         }
+        if let pipStartObserver {
+            NotificationCenter.default.removeObserver(pipStartObserver)
+            self.pipStartObserver = nil
+        }
+        if let pipStopObserver {
+            NotificationCenter.default.removeObserver(pipStopObserver)
+            self.pipStopObserver = nil
+        }
     }
 
     func configureNowPlaying(title: String, subtitle: String?, artworkURL: URL?) {
         self.nowPlayingTitle = title
         self.nowPlayingSubtitle = subtitle ?? ""
+        mpvController?.updateNowPlayingMetadata(
+            title: title,
+            subtitle: subtitle,
+            artworkUrl: artworkURL?.absoluteString
+        )
         setupRemoteCommandsIfNeeded()
         updateNowPlayingInfo()
         guard let artworkURL else { return }
@@ -1863,16 +1920,25 @@ struct PlayerView: View {
               let nextId = resolvedNextVideoId else { return }
         isLoadingNextEpisode = true
         UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+        showTempNoticeOnly("Loading next episode…")
         saveProgress()
+        let targetSeason = resolvedNextSeason
+        let targetEpisode = resolvedNextEpisode
+        let targetTitle = resolvedNextTitle
+        let logoURL = resolvedSessionLogoURL
         Task {
             var altId: String? = nil
             if meta.id.hasPrefix("tmdb:"),
-               let ns = resolvedNextSeason, let ne = resolvedNextEpisode,
+               let ns = targetSeason, let ne = targetEpisode,
                !nextId.hasPrefix("tt") {
                 let tmdbNum = meta.id.replacingOccurrences(of: "tmdb:", with: "")
                 if let imdb = await MetadataProviderService.shared.resolveIMDbId(tmdbId: tmdbNum, type: meta.type) {
                     altId = "\(imdb):\(ns):\(ne)"
                 }
+            } else if meta.id.hasPrefix("tt"),
+                      let ns = targetSeason, let ne = targetEpisode,
+                      nextId != "\(meta.id):\(ns):\(ne)" {
+                altId = "\(meta.id):\(ns):\(ne)"
             }
             let streams = await store.fetchStreams(type: meta.type, id: nextId, alternateId: altId)
             let ranked = streams.sorted { lhs, rhs in
@@ -1891,28 +1957,29 @@ struct PlayerView: View {
             }
             let fallbacks = ranked.compactMap(\.playableURL).filter { $0 != url }
             let epSub: String? = {
-                if let ns = resolvedNextSeason, let ne = resolvedNextEpisode {
-                    if let nt = resolvedNextTitle, !nt.isEmpty { return "S\(ns) E\(ne) • \(nt)" }
+                if let ns = targetSeason, let ne = targetEpisode {
+                    if let nt = targetTitle, !nt.isEmpty { return "S\(ns) E\(ne) • \(nt)" }
                     return "S\(ns) E\(ne)"
                 }
-                return resolvedNextTitle
+                return targetTitle
             }()
             await MainActor.run {
                 isLoadingNextEpisode = false
+                controller.stopAndReleasePlayer()
                 store.startPlayback(
                     title: meta.name,
                     subtitle: epSub,
-                    episodeTitle: resolvedNextTitle,
-                    episodeOverview: session.episodeOverview,
-                    logoURL: resolvedSessionLogoURL,
+                    episodeTitle: targetTitle,
+                    episodeOverview: nil,
+                    logoURL: logoURL,
                     url: url,
                     headers: best.requestHeaders,
                     fallbackURLs: Array(fallbacks.prefix(5)),
                     qualityBadges: best.detectedBadges,
                     meta: meta,
                     videoId: nextId,
-                    season: resolvedNextSeason,
-                    episode: resolvedNextEpisode,
+                    season: targetSeason,
+                    episode: targetEpisode,
                     resumePosition: 0
                 )
             }
@@ -2141,8 +2208,9 @@ struct PlayerView: View {
 
     private var topBar: some View {
         HStack(spacing: 10) {
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 4) {
+            Spacer(minLength: 0)
+
+            HStack(spacing: 4) {
                 Button {
                     UIImpactFeedbackGenerator(style: .light).impactOccurred()
                     if let toggle = controller.requestPiPToggle {
@@ -2208,13 +2276,11 @@ struct PlayerView: View {
                         .foregroundStyle(.white)
                         .frame(width: 38, height: 38)
                 }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 4)
                 }
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 4)
             .xoLiquidGlass(enabled: store.playerGlassControls, style: store.glassStyle, cornerRadius: 99, tint: store.adaptivePlayerGlass ? controller.adaptiveGlassTint : nil)
-            .fixedSize(horizontal: false, vertical: true)
+            .fixedSize()
 
             Button {
                 saveProgress()
@@ -2275,8 +2341,8 @@ struct PlayerView: View {
     // MARK: - Bottom Controls Block
 
     private var bottomControlsBlock: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            VStack(alignment: .leading, spacing: 4) {
+        VStack(alignment: .leading, spacing: 6) {
+            VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 8) {
                     Text(session.meta?.name ?? session.title)
                         .font(.title3.weight(.bold))
@@ -2312,20 +2378,11 @@ struct PlayerView: View {
                                     .strokeBorder(Color.white.opacity(0.45), lineWidth: 1)
                             )
                     }
-                }
-                .padding(.top, 2)
-
-                HStack {
-                    if let year = session.meta?.releaseInfo, !year.isEmpty {
-                        Text(year)
-                            .font(.caption.weight(.medium))
-                            .foregroundStyle(.white.opacity(0.65))
-                    }
-                    Spacer()
+                    Spacer(minLength: 8)
                     if store.showEndTime, let endText = formattedEndTime() {
                         Text("Ends at \(endText)")
                             .font(.caption.weight(.medium).monospacedDigit())
-                            .foregroundStyle(.white.opacity(0.75))
+                            .foregroundStyle(.white.opacity(0.78))
                     }
                 }
                 .padding(.top, 2)
@@ -2381,11 +2438,10 @@ struct PlayerView: View {
                     scheduleAutoHide()
                 }
             )
-            .frame(height: 28)
+            .frame(height: 22)
 
             HStack(spacing: 10) {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 4) {
+                HStack(spacing: 4) {
                     if session.meta == nil && store.liveChannels.count > 1 {
                         Button {
                             store.switchLiveChannel(offset: -1)
@@ -2492,12 +2548,12 @@ struct PlayerView: View {
                             .frame(width: 32, height: 38)
                     }
                     }
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 4)
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 4)
                 .xoLiquidGlass(enabled: store.playerGlassControls, style: store.glassStyle, cornerRadius: 99, tint: store.adaptivePlayerGlass ? controller.adaptiveGlassTint : nil)
-                .fixedSize(horizontal: false, vertical: true)
+                .fixedSize()
+
+                Spacer(minLength: 10)
 
                 Text("\(formatTime(isScrubbing ? scrubSeconds : controller.currentSeconds)) / \(formatTime(controller.durationSeconds))")
                     .font(.caption.weight(.semibold).monospacedDigit())
@@ -2509,7 +2565,7 @@ struct PlayerView: View {
             }
         }
         .padding(.horizontal, 18)
-        .padding(.bottom, 22)
+        .padding(.bottom, 12)
     }
 
     // MARK: - Info & Cast Overlay
@@ -2620,7 +2676,7 @@ struct PlayerView: View {
             }
         }
         .padding(14)
-        .frame(width: (activePanel == .streams || activePanel == .episodes) ? 320 : 280)
+        .frame(width: activePanel == .episodes ? 390 : (activePanel == .streams ? 320 : 280))
         .xoLiquidGlass(enabled: store.playerGlassControls, style: store.glassStyle, cornerRadius: 20, tint: store.adaptivePlayerGlass ? controller.adaptiveGlassTint : nil)
     }
 
@@ -2885,103 +2941,201 @@ struct PlayerView: View {
         }
     }
 
+    private func formattedEpisodeAirDate(_ raw: String?) -> String? {
+        guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else {
+            return nil
+        }
+        let isoFrac = ISO8601DateFormatter()
+        isoFrac.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        let iso = ISO8601DateFormatter()
+        iso.formatOptions = [.withInternetDateTime]
+        let ymd = DateFormatter()
+        ymd.locale = Locale(identifier: "en_US_POSIX")
+        ymd.dateFormat = "yyyy-MM-dd"
+
+        let date = isoFrac.date(from: trimmed) ?? iso.date(from: trimmed) ?? ymd.date(from: String(trimmed.prefix(10)))
+        guard let date else { return trimmed }
+
+        let out = DateFormatter()
+        out.dateStyle = .long
+        out.timeStyle = .none
+        return out.string(from: date)
+    }
+
     private var episodesMenuContent: some View {
-        let seasons = Array(Set(inPlayerEpisodes.map(\.seasonNumber))).sorted()
+        let seasons = Array(Set(inPlayerEpisodes.map(\.seasonNumber))).sorted { a, b in
+            if a == 0 { return false }
+            if b == 0 { return true }
+            return a < b
+        }
         let eps = inPlayerEpisodes
             .filter { $0.seasonNumber == inPlayerSelectedSeason }
             .sorted { $0.episodeNumber < $1.episodeNumber }
 
         return VStack(alignment: .leading, spacing: 10) {
-            HStack {
+            HStack(spacing: 8) {
                 Text("Episodes")
-                    .font(.subheadline.weight(.bold))
+                    .font(.headline.weight(.bold))
                     .foregroundStyle(.white)
-                Spacer()
                 if isSwitchingEpisode {
                     ProgressView().tint(.white).controlSize(.small)
                 }
+                Spacer()
+                Button {
+                    withAnimation(.spring(response: 0.24, dampingFraction: 0.88)) {
+                        activePanel = .none
+                    }
+                } label: {
+                    Text("Close")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 6)
+                        .background(Color.white.opacity(0.14), in: Capsule())
+                }
+                .buttonStyle(.plain)
             }
 
             if !seasons.isEmpty {
                 ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 6) {
+                    HStack(spacing: 8) {
                         ForEach(seasons, id: \.self) { s in
                             let active = s == inPlayerSelectedSeason
                             Button {
                                 inPlayerSelectedSeason = s
                             } label: {
-                                Text("S\(s)")
-                                    .font(.caption.weight(.bold))
-                                    .foregroundStyle(active ? .black : .white)
-                                    .padding(.horizontal, 10)
-                                    .padding(.vertical, 5)
+                                Text(s == 0 ? "Specials" : "Season \(s)")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(active ? .black : .white.opacity(0.88))
+                                    .padding(.horizontal, 13)
+                                    .padding(.vertical, 7)
                                     .background(active ? Color.white : Color.white.opacity(0.10), in: Capsule())
                             }
+                            .buttonStyle(.plain)
                         }
                     }
                 }
             }
-
-            Divider().overlay(.white.opacity(0.16))
 
             if isLoadingInPlayerEpisodes {
                 HStack(spacing: 8) {
                     ProgressView().tint(.white).controlSize(.small)
                     Text("Loading episodes…")
                         .font(.caption)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(.white.opacity(0.7))
                 }
-                .padding(.vertical, 12)
+                .padding(.vertical, 16)
             } else if eps.isEmpty {
                 Text("No episodes found")
                     .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .padding(.vertical, 8)
+                    .foregroundStyle(.white.opacity(0.65))
+                    .padding(.vertical, 12)
             } else {
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 6) {
+                ScrollView(showsIndicators: false) {
+                    LazyVStack(alignment: .leading, spacing: 8) {
                         ForEach(eps) { ep in
                             let isCurrent = session.season == ep.seasonNumber && session.episode == ep.episodeNumber
+                            let airDate = formattedEpisodeAirDate(ep.released)
+                            let overviewText = ep.overview?.trimmingCharacters(in: .whitespacesAndNewlines)
+
                             Button {
                                 playEpisodeFromMenu(ep)
                             } label: {
-                                HStack(spacing: 8) {
-                                    Text("E\(ep.episodeNumber)")
-                                        .font(.caption2.weight(.heavy))
-                                        .foregroundStyle(isCurrent ? .black : store.theme.accent)
-                                        .padding(.horizontal, 6)
-                                        .padding(.vertical, 3)
-                                        .background(isCurrent ? Color.white : store.theme.accent.opacity(0.16), in: Capsule())
+                                HStack(alignment: .top, spacing: 10) {
+                                    ZStack(alignment: .bottomLeading) {
+                                        if let url = ep.thumbnailURL {
+                                            AsyncImage(url: url) { phase in
+                                                switch phase {
+                                                case .success(let image):
+                                                    image
+                                                        .resizable()
+                                                        .scaledToFill()
+                                                default:
+                                                    ZStack {
+                                                        Color.white.opacity(0.08)
+                                                        Image(systemName: "film")
+                                                            .font(.system(size: 16, weight: .medium))
+                                                            .foregroundStyle(.white.opacity(0.45))
+                                                    }
+                                                }
+                                            }
+                                        } else {
+                                            ZStack {
+                                                Color.white.opacity(0.08)
+                                                Image(systemName: "film")
+                                                    .font(.system(size: 16, weight: .medium))
+                                                    .foregroundStyle(.white.opacity(0.45))
+                                            }
+                                        }
 
-                                    Text(ep.displayTitle)
-                                        .font(.caption.weight(isCurrent ? .bold : .medium))
-                                        .foregroundStyle(.white)
-                                        .lineLimit(1)
-
-                                    Spacer()
-
-                                    if isCurrent {
-                                        Image(systemName: "waveform")
-                                            .font(.caption2)
-                                            .foregroundStyle(store.theme.accent)
-                                    } else if let meta = session.meta,
-                                              store.isEpisodeWatched(meta: meta, season: ep.seasonNumber, episode: ep.episodeNumber) {
-                                        Image(systemName: "checkmark.circle.fill")
-                                            .font(.caption2)
-                                            .foregroundStyle(.green)
+                                        Text("S\(ep.seasonNumber) E\(ep.episodeNumber)")
+                                            .font(.system(size: 10, weight: .bold))
+                                            .foregroundStyle(.white)
+                                            .padding(.horizontal, 6)
+                                            .padding(.vertical, 3)
+                                            .background(Color.black.opacity(0.76), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                                            .padding(5)
                                     }
+                                    .frame(width: 112, height: 63)
+                                    .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+
+                                    VStack(alignment: .leading, spacing: 3) {
+                                        HStack(alignment: .top, spacing: 6) {
+                                            Text(ep.displayTitle)
+                                                .font(.subheadline.weight(.semibold))
+                                                .foregroundStyle(.white)
+                                                .multilineTextAlignment(.leading)
+                                                .lineLimit(1)
+
+                                            Spacer(minLength: 4)
+
+                                            if isCurrent {
+                                                Image(systemName: "waveform")
+                                                    .font(.caption2.weight(.semibold))
+                                                    .foregroundStyle(store.theme.accent)
+                                                    .padding(.top, 2)
+                                            } else if let meta = session.meta,
+                                                      store.isEpisodeWatched(meta: meta, season: ep.seasonNumber, episode: ep.episodeNumber) {
+                                                Image(systemName: "checkmark.circle.fill")
+                                                    .font(.caption2)
+                                                    .foregroundStyle(.green)
+                                                    .padding(.top, 2)
+                                            }
+                                        }
+
+                                        if let airDate {
+                                            Text(airDate)
+                                                .font(.caption2.weight(.medium))
+                                                .foregroundStyle(.white.opacity(0.62))
+                                                .lineLimit(1)
+                                        }
+
+                                        if let overviewText, !overviewText.isEmpty {
+                                            Text(overviewText)
+                                                .font(.caption)
+                                                .foregroundStyle(.white.opacity(0.78))
+                                                .multilineTextAlignment(.leading)
+                                                .lineLimit(2)
+                                        }
+                                    }
+                                    .frame(maxWidth: .infinity, alignment: .leading)
                                 }
                                 .padding(8)
                                 .background(
-                                    isCurrent ? store.theme.accent.opacity(0.18) : Color.white.opacity(0.05),
-                                    in: RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                    Color.white.opacity(isCurrent ? 0.11 : 0.05),
+                                    in: RoundedRectangle(cornerRadius: 13, style: .continuous)
+                                )
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 13, style: .continuous)
+                                        .strokeBorder(isCurrent ? store.theme.accent : Color.white.opacity(0.06), lineWidth: isCurrent ? 1.5 : 0.8)
                                 )
                             }
+                            .buttonStyle(.plain)
                             .disabled(isSwitchingEpisode)
                         }
                     }
                 }
-                .frame(maxHeight: 220)
+                .frame(maxHeight: 256)
             }
         }
     }

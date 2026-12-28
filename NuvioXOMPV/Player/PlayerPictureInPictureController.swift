@@ -93,11 +93,21 @@ final class PlayerPictureInPictureController: NSObject,
 
     func start() {
         guard let controller, !controller.isPictureInPictureActive else { return }
+        updatePlaybackState()
+        guard controller.isPictureInPicturePossible else { return }
         metalLayer?.nuvioPiPConsumesVideo = true
         stopRequested = false
         shouldReturnToInline = false
         parksOnStart = true
         controller.startPictureInPicture()
+    }
+
+    func stop() {
+        guard let controller, controller.isPictureInPictureActive else { return }
+        stopRequested = true
+        restoringInline = true
+        prepareInlinePresentation()
+        controller.stopPictureInPicture()
     }
 
     init(owner: MPVPlayerViewController, metalLayer: MetalLayer) {

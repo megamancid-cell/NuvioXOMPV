@@ -898,10 +898,12 @@ final class MPVPlayerViewController: UIViewController {
     }
 
     private var hwdecBeforeBackground: String?
+    private var wasPlayingBeforeBackground: Bool = false
 
     @objc private func enterBackground() {
         metalLayer.releasePendingDrawable()
         guard mpv != nil else { return }
+        wasPlayingBeforeBackground = isPlayerPlaying
         let coreGeneration = mpvGeneration
         mpvQueue.async { [weak self] in
             guard let self, self.mpvGeneration == coreGeneration, self.mpv != nil else { return }
@@ -911,24 +913,15 @@ final class MPVPlayerViewController: UIViewController {
         beginBackgroundGracePeriod()
     }
 
-    private static let backgroundGraceInterval: TimeInterval = 10
     private var backgroundGraceWorkItem: DispatchWorkItem?
 
     func beginBackgroundGracePeriod() {
         cancelBackgroundGracePeriod()
+        // Disable video decoding in background to prevent iOS GPU termination while keeping audio playing.
         setStringProperty("vid", "no")
-        guard isPlayerPlaying else { return }
-        let item = DispatchWorkItem { [weak self] in
-            guard let self else { return }
-            self.backgroundGraceWorkItem = nil
-            guard self.mpv != nil,
-                  UIApplication.shared.applicationState == .background,
-                  self.pictureInPictureController?.keepsPlaybackAlive != true else { return }
-            InAppLogBridge.shared.info(tag: "MPV/iOS", message: "Background grace period ended; pausing playback")
-            self.pausePlayback()
+        if isPlayerPlaying {
+            activateAudioSessionForPlayback()
         }
-        backgroundGraceWorkItem = item
-        DispatchQueue.main.asyncAfter(deadline: .now() + Self.backgroundGraceInterval, execute: item)
     }
 
     private func cancelBackgroundGracePeriod() {
@@ -952,7 +945,11 @@ final class MPVPlayerViewController: UIViewController {
         let wasInPictureInPicture = pictureInPictureController?.enteredForeground() == true
         if wasInPictureInPicture { return }
         restoreBackgroundVideo()
-        playPlayback()
+        if wasPlayingBeforeBackground && isPlayerPlaying {
+            wasPlayingBeforeBackground = false
+        } else {
+            wasPlayingBeforeBackground = false
+        }
     }
 
     @objc private func didBecomeActive() {
@@ -1027,6 +1024,19 @@ final class MPVPlayerViewController: UIViewController {
 
     func startPictureInPicture() {
         pictureInPictureController?.start()
+    }
+
+    func stopPictureInPicture() {
+        pictureInPictureController?.stop()
+    }
+
+    func togglePictureInPicture() {
+        guard let pip = pictureInPictureController else { return }
+        if pip.isPictureInPictureActive || pip.isActive {
+            pip.stop()
+        } else {
+            pip.start()
+        }
     }
 
     func isPictureInPictureActive() -> Bool {
@@ -2734,6 +2744,13 @@ final class MPVPlayerViewController: UIViewController {
                             self.setPlaybackError("[mpv] \(errorText)")
                             InAppLogBridge.shared.error(tag: "MPV/iOS", message: "End file error: \(errorText)")
                             print("[MPV] End file error: \(errorText)")
+                        } else if endFile.reason == MPV_END_FILE_REASON_EOF {
+                            DispatchQueue.main.async { [weak self] in
+                                guard let self else { return }
+                                self.isPlayerEnded = true
+                                self.isPlayerPlaying = false
+                                self.updateState()
+                            }
                         }
                     }
                 case MPV_EVENT_SHUTDOWN:

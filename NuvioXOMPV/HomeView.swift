@@ -157,6 +157,10 @@ struct HomeView: View {
                 heroIndex = 0
             }
             prefetchHeroColors()
+            scheduleHeroTrailer()
+        }
+        .onChange(of: store.heroTrailerAutoplay) { _, _ in
+            scheduleHeroTrailer()
         }
         .onChange(of: store.heroEnrichments.count) { _, _ in
             if activeHeroYouTubeKey == nil {
@@ -321,7 +325,6 @@ struct HomeView: View {
                 }
                 .tabViewStyle(.page(indexDisplayMode: .never))
                 .frame(height: stretchedHeight)
-                .offset(y: -pullStretch)
                 .padding(.horizontal, fullBleed ? 0 : 16)
 
                 if items.count > 1 {
@@ -361,7 +364,6 @@ struct HomeView: View {
         let lang = enrichment?.originalLanguage ?? "EN"
         let desc = (enrichment?.description?.isEmpty == false ? enrichment?.description : item.description)
 
-        let zoomScale = fullBleed && pullStretch > 0 ? stretchedHeight / baseHeight : 1.0
         let containerWidth = fullBleed ? width : max(width - 32, 200)
 
         return ZStack(alignment: .bottom) {
@@ -381,7 +383,6 @@ struct HomeView: View {
                 }
             }
             .frame(width: containerWidth, height: stretchedHeight, alignment: isPortraitHero ? .top : .center)
-            .scaleEffect(zoomScale, anchor: isPortraitHero ? .top : .center)
             .clipped()
             .mask(
                 LinearGradient(

@@ -36,7 +36,7 @@ struct DetailsView: View {
     }
 
     private var resolvedLogoURL: URL? {
-        if let logo = details?.logo ?? preview.logo, !logo.isEmpty {
+        if let logo = details?.logo ?? store.heroEnrichments[preview.stableKey]?.logoURL ?? preview.logo, !logo.isEmpty {
             return URL(string: logo)
         }
         if preview.id.hasPrefix("tt") {
@@ -259,18 +259,16 @@ struct DetailsView: View {
     // MARK: - Tall Edge-to-Edge Hero Artwork + Centered Logo & Genres
 
     private var basePreviewArtworkURL: URL? {
-        let raw = preview.background ?? preview.poster ?? ""
+        let raw = preview.poster ?? preview.background ?? ""
         return URL(string: raw)
     }
 
     private var headerArtworkHero: some View {
-        let expectsPortrait = isPortraitHeroArtwork
-        let baseHeight: CGFloat = expectsPortrait ? 510 : 300
+        let baseHeight: CGFloat = 490
         return GeometryReader { geo in
             let minY = geo.frame(in: .named("detailsScroll")).minY
             let pullStretch = minY > 0 ? minY : 0
             let stretchedHeight = baseHeight + pullStretch
-            let zoomScale = pullStretch > 0 ? stretchedHeight / baseHeight : 1.0
 
             ZStack(alignment: .bottom) {
                 ZStack {
@@ -279,7 +277,7 @@ struct DetailsView: View {
                             url: fallbackURL,
                             width: geo.size.width,
                             height: stretchedHeight,
-                            isPortraitHero: false
+                            isPortraitHero: true
                         ) {
                             Rectangle().fill(store.theme.elevated)
                         }
@@ -315,8 +313,8 @@ struct DetailsView: View {
                             .transition(.opacity)
                     }
                 }
-                .frame(width: geo.size.width, height: stretchedHeight, alignment: isPortraitHeroArtwork ? .top : .center)
-                .scaleEffect(zoomScale, anchor: isPortraitHeroArtwork ? .top : .center)
+                .frame(width: geo.size.width, height: stretchedHeight, alignment: .top)
+                .animation(.easeInOut(duration: 0.25), value: heroTextlessPosterURL)
                 .clipped()
                 .mask(
                     LinearGradient(
@@ -373,25 +371,27 @@ struct DetailsView: View {
                             img
                                 .resizable()
                                 .scaledToFit()
-                                .frame(maxWidth: 280, maxHeight: 88)
+                                .frame(maxWidth: 280, maxHeight: 84)
                                 .shadow(color: .black.opacity(0.55), radius: 10, y: 4)
+                                .transition(.opacity)
                         } placeholder: {
-                            Text(details?.name ?? preview.name)
-                                .font(.largeTitle.bold())
-                                .foregroundStyle(.white)
-                                .multilineTextAlignment(.center)
-                                .lineLimit(2)
+                            Color.clear
+                                .frame(height: 84)
                         }
-                    } else {
+                    } else if !isLoading {
                         Text(details?.name ?? preview.name)
                             .font(.largeTitle.bold())
                             .foregroundStyle(.white)
                             .multilineTextAlignment(.center)
                             .lineLimit(2)
+                            .transition(.opacity)
+                    } else {
+                        Color.clear
+                            .frame(height: 84)
                     }
                 }
-                .frame(minHeight: 56)
-                .animation(.easeOut(duration: 0.18), value: resolvedLogoURL)
+                .frame(height: 84, alignment: .bottom)
+                .animation(.easeInOut(duration: 0.22), value: resolvedLogoURL)
 
                 if let genres = details?.genres ?? preview.genres, !genres.isEmpty {
                     Text(genres.prefix(4).joined(separator: " • "))
@@ -399,6 +399,9 @@ struct DetailsView: View {
                         .foregroundStyle(.white.opacity(0.76))
                         .lineLimit(1)
                         .contentTransition(.opacity)
+                } else {
+                    Text(" ")
+                        .font(.caption.weight(.medium))
                 }
             }
             .padding(.horizontal, 20)
@@ -408,7 +411,6 @@ struct DetailsView: View {
             .offset(y: -pullStretch)
         }
         .frame(height: baseHeight)
-        .animation(.easeInOut(duration: 0.24), value: baseHeight)
     }
 
     // MARK: - Full-Width Play Pill & Circular Icon Action Row
