@@ -446,7 +446,7 @@ final class MPVPlayerViewController: UIViewController {
     private var isRecoveringFromDeviceLoss = false
     private var isDeviceLossRecoveryPending = false
     private var hasGivenUpOnDeviceLossRecovery = false
-    private var isPlayerDestroyed = false
+    private(set) var isPlayerDestroyed = false
     private var softwareDecodeMemoryLimitsApplied = false
     private var highResolutionMemoryGuardApplied = false
     private var deviceLossRecoveryAttempts = 0
