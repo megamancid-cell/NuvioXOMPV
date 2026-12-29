@@ -10,6 +10,7 @@ struct PosterCardView: View {
 
     @AppStorage("xo.posterCornerRadius") private var storedCornerRadius: Double = 12
     @AppStorage("xo.showPosterRatings") private var showPosterRatings: Bool = true
+    @State private var posterRevealed: Bool = false
 
     private var aspectRatio: CGFloat {
         switch item.posterShape ?? .poster {
@@ -30,6 +31,16 @@ struct PosterCardView: View {
                 image
                     .resizable()
                     .scaledToFill()
+                    .opacity(posterRevealed ? 1.0 : 0.0)
+                    .scaleEffect(posterRevealed ? 1.0 : 1.04)
+                    .blur(radius: posterRevealed ? 0 : 8)
+                    .onAppear {
+                        if !posterRevealed {
+                            withAnimation(.easeOut(duration: 0.28)) {
+                                posterRevealed = true
+                            }
+                        }
+                    }
             } placeholder: {
                 placeholder
             }

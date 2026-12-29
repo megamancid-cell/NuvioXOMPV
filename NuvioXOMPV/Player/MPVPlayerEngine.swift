@@ -165,7 +165,8 @@ final class PlayerPictureInPictureParking {
     static let shared = PlayerPictureInPictureParking()
     private init() {}
 
-    private(set) weak var parkedPlayer: MPVPlayerViewController?
+    private(set) var parkedPlayer: MPVPlayerViewController?
+    private(set) var parkedSessionId: UUID?
 
     var hasParkedPlayer: Bool { parkedPlayer != nil }
 
@@ -173,18 +174,37 @@ final class PlayerPictureInPictureParking {
         parkedPlayer === player
     }
 
-    func park(player: MPVPlayerViewController) -> Bool {
+    func park(player: MPVPlayerViewController, sessionId: UUID? = nil) -> Bool {
+        if let existing = parkedPlayer, existing !== player, !existing.isPlayerDestroyed {
+            existing.destroyPlayer()
+        }
         parkedPlayer = player
+        if let sessionId {
+            parkedSessionId = sessionId
+        }
         return true
     }
 
     func closeParked() {
+        let old = parkedPlayer
         parkedPlayer = nil
+        parkedSessionId = nil
+        if let old, !old.isPlayerDestroyed {
+            old.destroyPlayer()
+        }
+    }
+
+    func takeParkedIfMatching(sessionId: UUID) -> MPVPlayerViewController? {
+        guard parkedSessionId == sessionId, let player = parkedPlayer, !player.isPlayerDestroyed else {
+            return nil
+        }
+        parkedPlayer = nil
+        parkedSessionId = nil
+        return player
     }
 
     func restore(player: MPVPlayerViewController, completion: @escaping (Bool) -> Void) -> Bool {
         guard parkedPlayer === player else { return false }
-        parkedPlayer = nil
         completion(true)
         return true
     }
@@ -263,6 +283,7 @@ final class MPVPlayerViewController: UIViewController {
     private var usesStyledSubtitles = false
     private var styledSubtitleVisible = false
     private var lastSubtitleText = ""
+    private var externalPiPSubtitleText: String?
     private var currentCustomizeAss = false
     private var currentAssScale = 1.0
     private var currentSubtitleBold = false
@@ -412,6 +433,7 @@ final class MPVPlayerViewController: UIViewController {
     private var nightModeFilter: (filter: String, label: String)?
     private var animeShaderPaths: [String] = []
     private var motionInterpolation = false
+    private var motionInterpolationTscale: String = "oversample"
     private var videoSyncBeforeMotionInterpolation: String?
     private var isNightModeFilterAttached = false
     private var lastResizeMode: Int?
@@ -525,7 +547,7 @@ final class MPVPlayerViewController: UIViewController {
         for other in others {
             other.destroyPlayer()
         }
-        if PlayerPictureInPictureParking.shared.hasParkedPlayer {
+        if let parked = PlayerPictureInPictureParking.shared.parkedPlayer, parked !== self {
             PlayerPictureInPictureParking.shared.closeParked()
         }
     }
@@ -846,7 +868,8 @@ final class MPVPlayerViewController: UIViewController {
             videoSyncBeforeMotionInterpolation = "audio"
             setSetupOption("interpolation", "yes")
             setSetupOption("video-sync", "display-resample")
-            setSetupOption("tscale", "oversample")
+            setSetupOption("tscale", motionInterpolationTscale)
+            setSetupOption("interpolation-preserve", "yes")
         }
         configureBundledSubtitleFont()
         setSetupOption("keep-open", "yes")
@@ -1730,8 +1753,11 @@ final class MPVPlayerViewController: UIViewController {
         checkError(mpv_set_property_string(mpv, "glsl-shaders", animeShaderPaths.joined(separator: ":")))
     }
 
-    func setMotionInterpolation(_ enabled: Bool) {
+    func setMotionInterpolation(_ enabled: Bool, tscale: String? = nil) {
         motionInterpolation = enabled
+        if let tscale, !tscale.isEmpty {
+            motionInterpolationTscale = tscale
+        }
         applyMotionInterpolation()
     }
 
@@ -1743,7 +1769,8 @@ final class MPVPlayerViewController: UIViewController {
             }
             checkError(mpv_set_property_string(mpv, "interpolation", "yes"))
             checkError(mpv_set_property_string(mpv, "video-sync", "display-resample"))
-            checkError(mpv_set_property_string(mpv, "tscale", "oversample"))
+            checkError(mpv_set_property_string(mpv, "tscale", motionInterpolationTscale))
+            checkError(mpv_set_property_string(mpv, "interpolation-preserve", "yes"))
         } else {
             checkError(mpv_set_property_string(mpv, "interpolation", "no"))
             if let previous = videoSyncBeforeMotionInterpolation {
@@ -2117,11 +2144,83 @@ final class MPVPlayerViewController: UIViewController {
             styledSubtitleVisible = styled
         }
         let cueText = getString("sub-text") ?? ""
-        pictureInPictureController?.setSubtitleText(cueText, bold: lastSubtitleStyle?.bold ?? false)
+        let pipCue = (externalPiPSubtitleText?.isEmpty == false) ? (externalPiPSubtitleText ?? cueText) : cueText
+        pictureInPictureController?.setSubtitleText(pipCue, bold: lastSubtitleStyle?.bold ?? false)
         let text = styled ? (getString("sub-text/ass") ?? cueText) : ""
         if text != lastSubtitleText {
             lastSubtitleText = text
             subtitleTextHandler?.onTextChanged(text: text)
+        }
+    }
+
+    func setExternalPiPSubtitleText(_ text: String, bold: Bool = false) {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        externalPiPSubtitleText = trimmed.isEmpty ? nil : trimmed
+        let effective = trimmed.isEmpty ? (getString("sub-text") ?? "") : trimmed
+        pictureInPictureController?.setSubtitleText(effective, bold: bold)
+    }
+
+    func applyAnime4KMode(_ mode: String) {
+        switch mode {
+        case "Fast":
+            setStringProperty("scale", "spline36")
+            setStringProperty("dscale", "mitchell")
+            setStringProperty("cscale", "bilinear")
+            setStringProperty("deband", "no")
+            setStringProperty("sharpen", "0.35")
+        case "Sharp HQ":
+            setStringProperty("scale", "ewa_lanczossharp")
+            setStringProperty("dscale", "mitchell")
+            setStringProperty("cscale", "ewa_lanczossoft")
+            setStringProperty("deband", "yes")
+            setStringProperty("sharpen", "0.6")
+        case "Line Recovery":
+            setStringProperty("scale", "ewa_lanczossharp")
+            setStringProperty("dscale", "catmull_rom")
+            setStringProperty("cscale", "ewa_lanczossoft")
+            setStringProperty("deband", "yes")
+            setStringProperty("sharpen", "0.85")
+        default:
+            setStringProperty("scale", "bilinear")
+            setStringProperty("dscale", "bilinear")
+            setStringProperty("cscale", "bilinear")
+            setStringProperty("deband", "no")
+            setStringProperty("sharpen", "0")
+        }
+    }
+
+    func applyQuickSubtitleAppearance(fontFamily: String, outlineStyle: String, colorHex: String) {
+        setStringProperty("sub-color", colorHex)
+        let mpvFont: String = {
+            switch fontFamily {
+            case "Rounded": return "SF Pro Rounded"
+            case "Serif": return "Georgia"
+            case "Mono": return "Menlo"
+            default: return "SF Pro Text"
+            }
+        }()
+        setStringProperty("sub-font", mpvFont)
+        switch outlineStyle {
+        case "Glow":
+            setStringProperty("sub-border-size", "3.0")
+            setStringProperty("sub-shadow-offset", "0")
+            setStringProperty("sub-back-color", "#00000000")
+        case "Halo":
+            setStringProperty("sub-border-size", "2.4")
+            setStringProperty("sub-shadow-offset", "2")
+            setStringProperty("sub-back-color", "#00000000")
+        case "Box":
+            setStringProperty("sub-border-size", "0")
+            setStringProperty("sub-shadow-offset", "0")
+            setStringProperty("sub-back-color", "#A8000000")
+        case "None":
+            setStringProperty("sub-border-size", "0")
+            setStringProperty("sub-shadow-offset", "0")
+            setStringProperty("sub-back-color", "#00000000")
+        default:
+            setStringProperty("sub-border-size", "2.0")
+            setStringProperty("sub-shadow-offset", "1")
+            setStringProperty("sub-back-color", "#00000000")
         }
     }
 

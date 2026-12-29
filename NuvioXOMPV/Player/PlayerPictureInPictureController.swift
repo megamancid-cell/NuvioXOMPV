@@ -6,6 +6,7 @@ let playerSceneDidActivateNotification = Notification.Name("NuvioPlayerSceneDidA
 // Consumed on the Kotlin side to keep the screen brightness scoped to the inline player.
 let playerPictureInPictureDidStartNotification = Notification.Name("NuvioPlayerPictureInPictureDidStart")
 let playerPictureInPictureDidStopNotification = Notification.Name("NuvioPlayerPictureInPictureDidStop")
+let playerPictureInPictureRestoreUINotification = Notification.Name("NuvioPlayerPictureInPictureRestoreUI")
 
 final class PlayerPictureInPictureController: NSObject,
     AVPictureInPictureControllerDelegate, AVPictureInPictureSampleBufferPlaybackDelegate {
@@ -38,8 +39,21 @@ final class PlayerPictureInPictureController: NSObject,
     }
     private var timebase: CMTimebase?
     private var cachedFormat: CMVideoFormatDescription?
-    private(set) var isStarting = false
-    private(set) var isActive = false
+    private var pipSubtitleActive = false
+    private(set) var isStarting = false {
+        didSet {
+            frameLock.lock()
+            pipSubtitleActive = isStarting || isActive
+            frameLock.unlock()
+        }
+    }
+    private(set) var isActive = false {
+        didSet {
+            frameLock.lock()
+            pipSubtitleActive = isStarting || isActive
+            frameLock.unlock()
+        }
+    }
     private var isBackground = false
     private var hasPresentedPictureInPicture = false
     private var handoffGeneration: UInt = 0
@@ -49,6 +63,7 @@ final class PlayerPictureInPictureController: NSObject,
     private var systemStartInProgress = false
     private var waitingForInlinePresentation = false
     private var restoringInline = false
+    private var restoringUserInterface = false
     private var inlinePresentationPrepared = false
     private var parksOnStart = false
 
@@ -234,12 +249,14 @@ final class PlayerPictureInPictureController: NSObject,
         let cue = subtitleText
         let cueBold = subtitleBold
         let dolbyVision = convertsDolbyVision
+        let subActive = pipSubtitleActive
         frameLock.unlock()
         guard accepts, let (decodedBuffer, pts, isPictureInPictureFrame, doviMetadata) = frame, pts.isFinite else { return }
         let sourceBuffer = dolbyVision
             ? (dolbyVisionConverter.convert(decodedBuffer, doviMetadata: doviMetadata) ?? decodedBuffer)
             : decodedBuffer
-        let buffer = isPictureInPictureFrame && !cue.isEmpty
+        let shouldComposeSub = isPictureInPictureFrame || subActive
+        let buffer = shouldComposeSub && !cue.isEmpty
             ? (subtitleComposer.compose(sourceBuffer, text: cue, bold: cueBold) ?? sourceBuffer)
             : sourceBuffer
         guard prepareFrameRenderer() else { return }
@@ -468,7 +485,9 @@ final class PlayerPictureInPictureController: NSObject,
         InAppLogBridge.shared.info(tag: "PiP/iOS", message: "didStopPictureInPicture isBackground=\(isBackground)")
         NotificationCenter.default.post(name: playerPictureInPictureDidStopNotification, object: nil)
         if isBackground { owner?.beginBackgroundGracePeriod() }
-        if isParked {
+        let wasRestoringUI = restoringUserInterface
+        restoringUserInterface = false
+        if isParked && !wasRestoringUI {
             DispatchQueue.main.async {
                 MainActor.assumeIsolated { PlayerPictureInPictureParking.shared.closeParked() }
             }
@@ -477,6 +496,8 @@ final class PlayerPictureInPictureController: NSObject,
 
     func pictureInPictureController(_ pictureInPictureController: AVPictureInPictureController,
                                    restoreUserInterfaceForPictureInPictureStopWithCompletionHandler completionHandler: @escaping (Bool) -> Void) {
+        restoringUserInterface = true
+        NotificationCenter.default.post(name: playerPictureInPictureRestoreUINotification, object: nil)
         if let owner, isParked {
             let handled = MainActor.assumeIsolated {
                 PlayerPictureInPictureParking.shared.restore(player: owner) { [weak self] restored in

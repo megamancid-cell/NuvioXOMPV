@@ -10,6 +10,7 @@ struct LibraryView: View {
         case saved = "Saved"
         case watching = "Watching"
         case watched = "Watched"
+        case cloud = "Cloud"
         case downloads = "Downloads"
         case calendar = "Calendar"
 
@@ -23,6 +24,7 @@ struct LibraryView: View {
         case .saved: return store.libraryItems
         case .watching: return store.continueWatching.map(\.meta)
         case .watched: return store.watchedItems
+        case .cloud: return store.cloudLibraryItems
         case .downloads, .calendar: return []
         }
     }
@@ -30,6 +32,7 @@ struct LibraryView: View {
     private var isEmptyCurrentSegment: Bool {
         switch segment {
         case .saved, .watching, .watched: return filteredItems.isEmpty
+        case .cloud: return store.cloudLibraryItems.isEmpty && !store.isLoadingCloudLibrary
         case .downloads: return store.downloads.isEmpty
         case .calendar: return store.releaseCalendar.isEmpty && !store.isLoadingCalendar
         }
@@ -55,7 +58,7 @@ struct LibraryView: View {
                 ScrollView {
                     Group {
                         switch segment {
-                        case .saved, .watching, .watched:
+                        case .saved, .watching, .watched, .cloud:
                             posterGrid
                         case .downloads:
                             downloadsList
@@ -71,6 +74,8 @@ struct LibraryView: View {
                 .refreshable {
                     if segment == .calendar {
                         await store.refreshReleaseCalendar()
+                    } else if segment == .cloud {
+                        await store.refreshCloudLibrary()
                     }
                 }
             }
@@ -90,6 +95,10 @@ struct LibraryView: View {
                 Task {
                     await store.refreshReleaseCalendar()
                 }
+            } else if newSeg == .cloud && store.cloudLibraryItems.isEmpty {
+                Task {
+                    await store.refreshCloudLibrary()
+                }
             }
         }
     }
@@ -97,6 +106,12 @@ struct LibraryView: View {
     @ViewBuilder
     private var emptyStateView: some View {
         switch segment {
+        case .cloud:
+            ContentUnavailableView(
+                "No Cloud Titles Yet",
+                systemImage: "cloud",
+                description: Text("Connect Real-Debrid or WebDAV in Settings → Debrid & Cloud to match your cloud files as posters.")
+            )
         case .watched:
             ContentUnavailableView(
                 "No Watched Titles Yet",

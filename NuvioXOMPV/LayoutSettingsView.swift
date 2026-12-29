@@ -702,6 +702,42 @@ struct CollectionsSettingsSubView: View {
 
     var body: some View {
         Form {
+            Section {
+                ForEach(store.homeShelfOrder) { shelf in
+                    HStack(spacing: 12) {
+                        Image(systemName: shelf.icon)
+                            .foregroundStyle(store.isHomeShelfVisible(shelf) ? store.theme.accent : .secondary)
+                            .frame(width: 22)
+                        Text(shelf.rawValue)
+                            .foregroundStyle(store.isHomeShelfVisible(shelf) ? .primary : .secondary)
+                        Spacer()
+                        Button {
+                            store.toggleHomeShelfVisibility(shelf)
+                        } label: {
+                            Image(systemName: store.isHomeShelfVisible(shelf) ? "eye.fill" : "eye.slash")
+                                .foregroundStyle(store.isHomeShelfVisible(shelf) ? store.theme.accent : .secondary)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .onMove { source, destination in
+                    store.moveHomeShelves(from: source, to: destination)
+                }
+
+                Button("Reset Shelf Order") {
+                    store.resetHomeShelfOrder()
+                }
+                .foregroundStyle(.red)
+            } header: {
+                Text("Home Shelves (Drag to Reorder)")
+            } footer: {
+                Text("Tap the eye icon to pin or hide a shelf, or drag rows to customize your Home layout.")
+            }
+
+            Section("Catalog Labels") {
+                Toggle("Show Source Labels (e.g. Xperience)", isOn: $store.showCatalogSourceLabels)
+            }
+
             Section("Home Collections") {
                 Toggle("Streaming Service Hero Cards", isOn: $store.showStreamingHeroCards)
                 Toggle("Show Collections on Home", isOn: $store.showCollectionsOnHome)
@@ -710,6 +746,11 @@ struct CollectionsSettingsSubView: View {
         .scrollContentBackground(.hidden)
         .background(AuraBackgroundView(theme: store.theme, enabled: store.dynamicBackgroundEnabled, customImageURL: store.customBackgroundImageURL))
         .navigationTitle("Collections")
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                EditButton()
+            }
+        }
     }
 }
 

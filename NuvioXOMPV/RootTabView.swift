@@ -130,6 +130,16 @@ struct RootTabView: View {
                     .environmentObject(store)
             }
         }
+        .onReceive(NotificationCenter.default.publisher(for: playerPictureInPictureRestoreUINotification)) { _ in
+            if store.activeSession != nil, !store.isPlayerPresented {
+                store.isPlayerPresented = true
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: playerPictureInPictureDidStopNotification)) { _ in
+            if !store.isPlayerPresented {
+                store.isMiniPlayerPlaying = false
+            }
+        }
     }
 
     @ViewBuilder
@@ -380,66 +390,78 @@ private struct FloatingLiquidNavBar: View {
 
     private var opticalLiquidGlassLens: some View {
         Capsule(style: .continuous)
-            .fill(Color.white.opacity(isDraggingExpanded ? 0.08 : 0.12))
+            .fill(
+                RadialGradient(
+                    colors: [
+                        Color.white.opacity(isDraggingExpanded ? 0.10 : 0.08),
+                        Color.white.opacity(isDraggingExpanded ? 0.02 : 0.04)
+                    ],
+                    center: .center,
+                    startRadius: 2,
+                    endRadius: 46
+                )
+            )
             .background(
                 Capsule(style: .continuous)
                     .fill(.ultraThinMaterial)
-                    .opacity(isDraggingExpanded ? 0.26 : 0.14)
+                    .opacity(isDraggingExpanded ? 0.34 : 0.18)
             )
-            // Top & bottom curved specular refraction highlights
+            // Liquid top-to-bottom specular meniscus
             .overlay(
                 Capsule(style: .continuous)
                     .fill(
                         LinearGradient(
                             colors: [
-                                Color.white.opacity(isDraggingExpanded ? 0.42 : 0.12),
-                                Color.white.opacity(0.02),
-                                Color.white.opacity(isDraggingExpanded ? 0.18 : 0.04)
+                                Color.white.opacity(isDraggingExpanded ? 0.50 : 0.16),
+                                Color.white.opacity(0.03),
+                                Color.clear,
+                                Color.white.opacity(isDraggingExpanded ? 0.22 : 0.06)
                             ],
                             startPoint: .top,
                             endPoint: .bottom
                         )
                     )
             )
-            // Subtle prismatic chromatic edge rim (matches real iOS 26 Liquid Glass bubble)
+            // Prismatic chromatic edge refraction (iOS 26 Liquid Glass lens rim)
             .overlay(
                 Capsule(style: .continuous)
                     .strokeBorder(
-                        LinearGradient(
+                        AngularGradient(
                             colors: isDraggingExpanded
                                 ? [
-                                    Color(red: 0.56, green: 0.90, blue: 1.0).opacity(0.88),
                                     Color.white.opacity(0.95),
-                                    Color(red: 1.0, green: 0.62, blue: 0.88).opacity(0.68),
-                                    Color.white.opacity(0.42),
-                                    Color(red: 0.62, green: 0.88, blue: 1.0).opacity(0.82)
+                                    Color(red: 0.54, green: 0.92, blue: 1.0).opacity(0.86),
+                                    Color.white.opacity(0.32),
+                                    Color(red: 0.98, green: 0.62, blue: 0.92).opacity(0.72),
+                                    Color(red: 0.62, green: 0.86, blue: 1.0).opacity(0.80),
+                                    Color.white.opacity(0.95)
                                 ]
                                 : [
-                                    Color.white.opacity(0.32),
-                                    Color.white.opacity(0.08),
-                                    Color.white.opacity(0.18)
+                                    Color.white.opacity(0.42),
+                                    Color.white.opacity(0.10),
+                                    Color.white.opacity(0.24),
+                                    Color.white.opacity(0.42)
                                 ],
-                            startPoint: .topLeading,
-                            endPoint: .bottomTrailing
+                            center: .center
                         ),
-                        lineWidth: isDraggingExpanded ? 1.65 : 0.8
+                        lineWidth: isDraggingExpanded ? 1.8 : 0.85
                     )
             )
-            // Crisp inner top highlight lip
+            // Soft inner caustic lip for curved glass depth
             .overlay(
                 Capsule(style: .continuous)
-                    .inset(by: 1.2)
+                    .inset(by: 1.4)
                     .strokeBorder(
                         LinearGradient(
                             colors: [
-                                Color.white.opacity(isDraggingExpanded ? 0.58 : 0.10),
+                                Color.white.opacity(isDraggingExpanded ? 0.66 : 0.14),
                                 Color.clear,
-                                Color.white.opacity(isDraggingExpanded ? 0.24 : 0.0)
+                                Color.white.opacity(isDraggingExpanded ? 0.30 : 0.04)
                             ],
                             startPoint: .top,
                             endPoint: .bottom
                         ),
-                        lineWidth: 0.8
+                        lineWidth: 0.9
                     )
             )
             .clipShape(Capsule(style: .continuous))
@@ -450,17 +472,17 @@ private struct FloatingLiquidNavBar: View {
         let activeIdx = isDraggingExpanded ? (hoveredIdx ?? selectedIdx) : selectedIdx
         let usableWidth = max(expandedWidth - 16, 200)
         let slotWidth = usableWidth / CGFloat(tabs.count)
-        let pillWidth = isDraggingExpanded ? (slotWidth + 18) : max(slotWidth - 2, 40)
-        let pillHeight: CGFloat = isDraggingExpanded ? 68 : 48
+        let pillWidth = isDraggingExpanded ? (slotWidth + 24) : max(slotWidth - 2, 40)
+        let pillHeight: CGFloat = isDraggingExpanded ? 74 : 48
 
-        let speedFactor = isDraggingExpanded ? min(abs(dragVelocityX) / 1500.0, 1.0) : 0.0
-        let lensScaleX: CGFloat = isDraggingExpanded ? (1.04 + speedFactor * 0.10) : 1.0
-        let lensScaleY: CGFloat = isDraggingExpanded ? (1.04 - speedFactor * 0.05) : 1.0
+        let speedFactor = isDraggingExpanded ? min(abs(dragVelocityX) / 1200.0, 1.0) : 0.0
+        let lensScaleX: CGFloat = isDraggingExpanded ? (1.06 + speedFactor * 0.14) : 1.0
+        let lensScaleY: CGFloat = isDraggingExpanded ? (1.06 - speedFactor * 0.07) : 1.0
 
         let pillOffsetX: CGFloat = {
             if isDraggingExpanded, let dx = dragLocationX {
-                let minX: CGFloat = -6
-                let maxX = max(minX, expandedWidth - pillWidth + 6)
+                let minX: CGFloat = -8
+                let maxX = max(minX, expandedWidth - pillWidth + 8)
                 return min(max(dx - pillWidth * 0.5, minX), maxX)
             }
             return 8 + CGFloat(selectedIdx) * slotWidth + (slotWidth - pillWidth) * 0.5
@@ -482,11 +504,11 @@ private struct FloatingLiquidNavBar: View {
                         guard isDraggingExpanded, let dx = dragLocationX else { return isSelected ? 0.25 : 0 }
                         return max(0, 1.0 - abs(slotCenterX - dx) / max(slotWidth * 1.15, 1))
                     }()
-                    let itemScale: CGFloat = isDraggingExpanded ? (1.0 + proximity * 0.20) : 1.0
+                    let itemScale: CGFloat = isDraggingExpanded ? (1.0 + proximity * 0.26) : (isSelected ? 1.03 : 1.0)
 
                     VStack(spacing: 2.5) {
                         Image(systemName: tab.systemImage)
-                            .font(.system(size: isDraggingExpanded && proximity > 0.45 ? 19 : 15.5, weight: isSelected ? .bold : .medium))
+                            .font(.system(size: 16, weight: isSelected ? .bold : .medium))
                         Text(tab.rawValue)
                             .font(.system(size: 9.5, weight: isSelected ? .bold : .medium))
                             .lineLimit(1)
@@ -508,9 +530,8 @@ private struct FloatingLiquidNavBar: View {
                 .shadow(color: isDraggingExpanded ? .black.opacity(0.42) : .clear, radius: 18, y: 8)
                 .shadow(color: isDraggingExpanded ? Color.white.opacity(0.14) : .clear, radius: 10, y: -1)
                 .offset(x: pillOffsetX)
-                .animation(.interactiveSpring(response: 0.16, dampingFraction: 0.86), value: dragLocationX)
-                .animation(.spring(response: 0.28, dampingFraction: 0.80), value: isDraggingExpanded)
-                .animation(.spring(response: 0.32, dampingFraction: 0.80), value: selectedIdx)
+                .animation(isDraggingExpanded ? nil : .spring(response: 0.38, dampingFraction: 0.64), value: selectedIdx)
+                .animation(.spring(response: 0.32, dampingFraction: 0.66), value: isDraggingExpanded)
                 .allowsHitTesting(false)
         }
         .frame(height: 58)
@@ -535,9 +556,13 @@ private struct FloatingLiquidNavBar: View {
                                 isDraggingExpanded = true
                             }
                         }
-                        dragLocationX = value.location.x
-                        let clampedVel = min(max(value.velocity.width, -1600), 1600)
-                        dragVelocityX = dragVelocityX * 0.65 + clampedVel * 0.35
+                        var tx = Transaction()
+                        tx.animation = nil
+                        withTransaction(tx) {
+                            dragLocationX = value.location.x
+                            let clampedVel = min(max(value.velocity.width, -1600), 1600)
+                            dragVelocityX = dragVelocityX * 0.55 + clampedVel * 0.45
+                        }
                         if hoveredIdx != idx {
                             withAnimation(.interactiveSpring(response: 0.18, dampingFraction: 0.78)) {
                                 hoveredIdx = idx

@@ -276,6 +276,8 @@ struct SettingsView: View {
 
                     settingsCard(title: "Anime & Fillers", icon: "sparkles", iconColor: .orange) {
                         toggleRow(icon: "tag.fill", color: .orange, title: "Show Filler & Mixed Badges", isOn: $store.showFillerBadges)
+                        toggleRow(icon: "eye.slash.fill", color: .red, title: "Hide Filler Episodes", isOn: $store.hideAnimeFillers)
+                        toggleRow(icon: "forward.end.fill", color: .yellow, title: "Skip Filler in Up Next", isOn: $store.skipFillerEpisodes)
                         cardDivider
                         toggleRow(icon: "eye.slash.fill", color: .red, title: "Hide Pure Filler Episodes", isOn: $store.hideAnimeFillers)
                         cardDivider
@@ -1392,6 +1394,18 @@ struct PlayerAdvancedSettingsView: View {
                 Toggle("Hardware Decoding", isOn: $store.iosHardwareDecoding)
                 Toggle("Deband Filter", isOn: $store.iosDebandEnabled)
                 Toggle("Frame Interpolation", isOn: $store.iosInterpolationEnabled)
+                Picker("Anime Motion Smoothing", selection: $store.animeMotionSmoothingRaw) {
+                    Text("Off").tag("Off")
+                    Text("Auto").tag("Auto")
+                    Text("Crisp (Oversample)").tag("Crisp")
+                    Text("Smooth (Mitchell)").tag("Smooth")
+                }
+                Picker("Live-Action Smoothing", selection: $store.liveActionMotionSmoothingRaw) {
+                    Text("Off").tag("Off")
+                    Text("Subtle (Oversample)").tag("Subtle")
+                    Text("Natural (Catmull-Rom)").tag("Natural")
+                    Text("Fluid (Mitchell)").tag("Fluid")
+                }
             }
 
             Section("Auto-Skip & Next Episode") {

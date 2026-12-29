@@ -3,6 +3,27 @@ import Combine
 import SwiftUI
 import UIKit
 
+enum HomeShelfID: String, CaseIterable, Identifiable, Codable {
+    case continueWatching = "Continue Watching"
+    case streamingServices = "Streaming Services"
+    case genres = "Genres"
+    case collections = "Collections"
+    case catalogs = "Catalogs"
+    case quickTools = "Quick Tools"
+
+    var id: String { rawValue }
+    var icon: String {
+        switch self {
+        case .continueWatching: return "play.circle.fill"
+        case .streamingServices: return "tv.fill"
+        case .genres: return "square.grid.2x2.fill"
+        case .collections: return "rectangle.stack.fill"
+        case .catalogs: return "film.stack.fill"
+        case .quickTools: return "sparkles"
+        }
+    }
+}
+
 @MainActor
 final class NuvioXOStore: ObservableObject {
     // MARK: - Appearance & Combined NuvioXO + NuvioEnhanced Preferences
@@ -43,6 +64,11 @@ final class NuvioXOStore: ObservableObject {
     @AppStorage("xo.collapsibleTabBar") var collapsibleTabBarEnabled: Bool = true
     @AppStorage("xo.hideAnimeFillers") var hideAnimeFillers: Bool = false
     @AppStorage("xo.showFillerBadges") var showFillerBadges: Bool = true
+    @AppStorage("xo.skipFillerEpisodes") var skipFillerEpisodes: Bool = false
+    @AppStorage("xo.subtitleFontFamily") var subtitleFontFamily: String = "System"
+    @AppStorage("xo.subtitleOutlineStyle") var subtitleOutlineStyle: String = "Classic"
+    @AppStorage("xo.subtitleColorHex") var subtitleColorHex: String = "#FFFFFF"
+    @AppStorage("xo.anime4KMode") var anime4KModeRaw: String = "Off"
     @AppStorage("xo.dimWatched") var dimWatchedOnHome: Bool = true
     @AppStorage("xo.watchedThreshold") var watchedThreshold: Double = 0.90
     @AppStorage("xo.privateViewing") var privateViewing: Bool = false
@@ -138,6 +164,7 @@ final class NuvioXOStore: ObservableObject {
     @AppStorage("xo.debridProvider") var debridProviderRaw: String = "Real-Debrid"
     @AppStorage("xo.debridAPIKey") var debridAPIKey: String = ""
     @AppStorage("xo.cloudLibraryEnabled") var cloudLibraryEnabled: Bool = true
+    @AppStorage("xo.showCatalogSourceLabels") var showCatalogSourceLabels: Bool = true
 
     // Streams & Auto-Play
     @AppStorage("xo.streamSortMode") var streamSortModeRaw: String = "Quality"
@@ -168,6 +195,37 @@ final class NuvioXOStore: ObservableObject {
     @AppStorage("xo.iosHardwareDecoding") var iosHardwareDecoding: Bool = true
     @AppStorage("xo.iosDebandEnabled") var iosDebandEnabled: Bool = false
     @AppStorage("xo.iosInterpolationEnabled") var iosInterpolationEnabled: Bool = false
+    @AppStorage("xo.animeMotionSmoothingMode") var animeMotionSmoothingRaw: String = "Auto"
+    @AppStorage("xo.liveActionMotionSmoothingMode") var liveActionMotionSmoothingRaw: String = "Off"
+
+    static let animeMotionSmoothingModes: [String] = ["Off", "Auto", "Crisp", "Smooth"]
+    static let liveActionMotionSmoothingModes: [String] = ["Off", "Subtle", "Natural", "Fluid"]
+
+    func resolvedMotionSmoothingProfile(isAnime: Bool) -> (enabled: Bool, tscale: String, label: String) {
+        if isAnime {
+            switch animeMotionSmoothingRaw {
+            case "Off":
+                return (false, "oversample", "Off")
+            case "Crisp":
+                return (true, "oversample", "Anime Crisp")
+            case "Smooth":
+                return (true, "mitchell", "Anime Smooth")
+            default:
+                return (iosInterpolationEnabled, "oversample", iosInterpolationEnabled ? "Anime Crisp" : "Auto (Off)")
+            }
+        } else {
+            switch liveActionMotionSmoothingRaw {
+            case "Subtle":
+                return (true, "oversample", "Live Subtle")
+            case "Natural":
+                return (true, "catmull_rom", "Live Natural")
+            case "Fluid":
+                return (true, "mitchell", "Live Fluid")
+            default:
+                return (iosInterpolationEnabled, "catmull_rom", iosInterpolationEnabled ? "Live Natural" : "Off")
+            }
+        }
+    }
     @AppStorage("xo.skipIntroEnabled") var skipIntroEnabled: Bool = true
     @AppStorage("xo.autoSkipMovieCredits") var autoSkipMovieCredits: Bool = false
     @AppStorage("xo.autoSkipPostCredits") var autoSkipPostCredits: Bool = false
@@ -261,6 +319,30 @@ final class NuvioXOStore: ObservableObject {
     @Published var downloads: [DownloadedItem] = []
     @Published var releaseCalendar: [ReleaseCalendarEntry] = []
     @Published var isLoadingCalendar: Bool = false
+    @Published var cloudLibraryItems: [MetaPreview] = []
+    @Published var isLoadingCloudLibrary: Bool = false
+
+    // Home Shelf Reordering & Pinning
+    @Published var homeShelfOrder: [HomeShelfID] = {
+        if let data = UserDefaults.standard.data(forKey: "xo.homeShelfOrder.v1"),
+           let decoded = try? JSONDecoder().decode([HomeShelfID].self, from: data),
+           !decoded.isEmpty {
+            let missing = HomeShelfID.allCases.filter { !decoded.contains($0) }
+            return decoded + missing
+        }
+        return HomeShelfID.allCases
+    }()
+    @Published var hiddenHomeShelves: Set<HomeShelfID> = {
+        if let data = UserDefaults.standard.data(forKey: "xo.hiddenHomeShelves.v1"),
+           let decoded = try? JSONDecoder().decode([HomeShelfID].self, from: data) {
+            return Set(decoded)
+        }
+        return []
+    }()
+
+    // Session Stream Health Memory (demotes stalled/failed hosts for 15 min)
+    private var unhealthyStreamHosts: [String: Date] = [:]
+    private let streamHealthCooldown: TimeInterval = 900
     private let downloadsKey = "xo.downloads.v1"
     @Published var watchedEpisodeKeys: Set<String> = []
     private let watchedEpisodesKey = "xo.watchedEpisodes.v1"
@@ -2957,6 +3039,218 @@ final class NuvioXOStore: ObservableObject {
             season: item.season,
             episode: item.episode,
             resumePosition: savedResumePosition(meta: item.meta, videoId: item.id)
+        )
+    }
+
+    func episodeProgressRatio(meta: MetaPreview, season: Int, episode: Int) -> Double {
+        if isEpisodeWatched(meta: meta, season: season, episode: episode) {
+            return 1.0
+        }
+        if let item = continueWatching.first(where: {
+            $0.meta.stableKey == meta.stableKey && $0.season == season && $0.episode == episode
+        }), item.durationSeconds > 0 {
+            return item.progressFraction
+        }
+        return 0.0
+    }
+
+    // MARK: - Stream Health Memory
+
+    func markStreamHostUnhealthy(_ host: String?) {
+        guard let h = host?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(), !h.isEmpty else { return }
+        unhealthyStreamHosts[h] = Date()
+    }
+
+    func markStreamHostHealthy(_ host: String?) {
+        guard let h = host?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(), !h.isEmpty else { return }
+        unhealthyStreamHosts.removeValue(forKey: h)
+    }
+
+    func isStreamHostHealthy(_ host: String?) -> Bool {
+        guard let h = host?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(), !h.isEmpty else { return true }
+        guard let failedAt = unhealthyStreamHosts[h] else { return true }
+        if Date().timeIntervalSince(failedAt) >= streamHealthCooldown {
+            unhealthyStreamHosts.removeValue(forKey: h)
+            return true
+        }
+        return false
+    }
+
+    func prioritizeHealthyStreams(_ streams: [StreamItem]) -> [StreamItem] {
+        streams.sorted { lhs, rhs in
+            let lh = isStreamHostHealthy(lhs.playableURL?.host)
+            let rh = isStreamHostHealthy(rhs.playableURL?.host)
+            if lh != rh { return lh }
+            if preferCachedStreams && lhs.isCached != rhs.isCached { return lhs.isCached }
+            return lhs.qualityScore > rhs.qualityScore
+        }
+    }
+
+    // MARK: - Home Shelf Reordering & Pinning
+
+    func isHomeShelfVisible(_ shelf: HomeShelfID) -> Bool {
+        !hiddenHomeShelves.contains(shelf)
+    }
+
+    func toggleHomeShelfVisibility(_ shelf: HomeShelfID) {
+        if hiddenHomeShelves.contains(shelf) {
+            hiddenHomeShelves.remove(shelf)
+        } else {
+            hiddenHomeShelves.insert(shelf)
+        }
+        if let data = try? JSONEncoder().encode(Array(hiddenHomeShelves)) {
+            UserDefaults.standard.set(data, forKey: "xo.hiddenHomeShelves.v1")
+        }
+    }
+
+    func moveHomeShelves(from source: IndexSet, to destination: Int) {
+        homeShelfOrder.move(fromOffsets: source, toOffset: destination)
+        if let data = try? JSONEncoder().encode(homeShelfOrder) {
+            UserDefaults.standard.set(data, forKey: "xo.homeShelfOrder.v1")
+        }
+    }
+
+    func resetHomeShelfOrder() {
+        homeShelfOrder = HomeShelfID.allCases
+        hiddenHomeShelves = []
+        UserDefaults.standard.removeObject(forKey: "xo.homeShelfOrder.v1")
+        UserDefaults.standard.removeObject(forKey: "xo.hiddenHomeShelves.v1")
+    }
+
+    // MARK: - Cloud Library (Real-Debrid / WebDAV)
+
+    func refreshCloudLibrary() async {
+        guard !isLoadingCloudLibrary else { return }
+        guard cloudLibraryEnabled else {
+            cloudLibraryItems = []
+            return
+        }
+        isLoadingCloudLibrary = true
+        defer { isLoadingCloudLibrary = false }
+
+        var rawTitles: [(title: String, isSeries: Bool)] = []
+
+        // 1. Real-Debrid Downloads
+        let apiKey = debridAPIKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        if debridEnabled,
+           debridProviderRaw.localizedCaseInsensitiveContains("real"),
+           !apiKey.isEmpty,
+           let url = URL(string: "https://api.real-debrid.com/rest/1.0/downloads?limit=40") {
+            var req = URLRequest(url: url)
+            req.timeoutInterval = 12
+            req.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
+            if let (data, resp) = try? await URLSession.shared.data(for: req),
+               let http = resp as? HTTPURLResponse,
+               (200..<300).contains(http.statusCode),
+               let rows = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] {
+                for row in rows {
+                    if let name = row["filename"] as? String {
+                        rawTitles.append(parseCloudFilename(name))
+                    }
+                }
+            }
+        }
+
+        // 2. WebDAV Server (PROPFIND Depth: 1)
+        let davBase = webdavURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        if webdavEnabled, !davBase.isEmpty, let url = URL(string: davBase) {
+            var req = URLRequest(url: url)
+            req.httpMethod = "PROPFIND"
+            req.timeoutInterval = 12
+            req.setValue("1", forHTTPHeaderField: "Depth")
+            let user = webdavUsername.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !user.isEmpty {
+                let token = Data("\(user):\(webdavPassword)".utf8).base64EncodedString()
+                req.setValue("Basic \(token)", forHTTPHeaderField: "Authorization")
+            }
+            if let (data, resp) = try? await URLSession.shared.data(for: req),
+               let http = resp as? HTTPURLResponse,
+               (200..<300).contains(http.statusCode),
+               let xml = String(data: data, encoding: .utf8) {
+                let pattern = #"<(?:[A-Za-z0-9_]+:)?href>([^<]+)</(?:[A-Za-z0-9_]+:)?href>"#
+                if let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) {
+                    let ns = xml as NSString
+                    for match in regex.matches(in: xml, range: NSRange(location: 0, length: ns.length)) {
+                        let href = ns.substring(with: match.range(at: 1))
+                        let decoded = href.removingPercentEncoding ?? href
+                        let last = URL(fileURLWithPath: decoded).lastPathComponent
+                        let ext = URL(fileURLWithPath: last).pathExtension.lowercased()
+                        if ["mkv", "mp4", "mov", "avi", "webm", "m4v"].contains(ext) {
+                            rawTitles.append(parseCloudFilename(last))
+                        }
+                    }
+                }
+            }
+        }
+
+        // Deduplicate cleaned queries (cap at 24 for snappy loading)
+        var seenQueries = Set<String>()
+        let uniqueQueries = rawTitles.filter {
+            let key = $0.title.lowercased()
+            guard !key.isEmpty, key.count >= 2 else { return false }
+            return seenQueries.insert(key).inserted
+        }.prefix(24)
+
+        var matched: [MetaPreview] = []
+        var seenKeys = Set<String>()
+
+        await withTaskGroup(of: MetaPreview?.self) { group in
+            for entry in uniqueQueries {
+                group.addTask {
+                    await self.matchCloudTitleToPoster(title: entry.title, isSeries: entry.isSeries)
+                }
+            }
+            for await item in group {
+                if let item, seenKeys.insert(item.stableKey).inserted {
+                    matched.append(item)
+                }
+            }
+        }
+
+        cloudLibraryItems = matched.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+    }
+
+    private func parseCloudFilename(_ filename: String) -> (title: String, isSeries: Bool) {
+        var base = URL(fileURLWithPath: filename).deletingPathExtension().lastPathComponent
+        base = base.replacingOccurrences(of: ".", with: " ")
+            .replacingOccurrences(of: "_", with: " ")
+        let isSeries = base.range(of: #"(?i)\bS\d{1,2}E\d{1,2}\b"#, options: .regularExpression) != nil
+        // Trim at year or episode token or common release tags
+        if let cut = base.range(of: #"(?i)\b(S\d{1,2}E\d{1,2}|19\d{2}|20\d{2}|2160p|1080p|720p|4K|WEB[- ]?DL|WEBRip|BluRay|HDR|DV|x264|x265|HEVC)\b"#, options: .regularExpression) {
+            base = String(base[..<cut.lowerBound])
+        }
+        let cleaned = base.trimmingCharacters(in: CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: "-–—()[]")))
+        return (cleaned, isSeries)
+    }
+
+    private nonisolated func matchCloudTitleToPoster(title: String, isSeries: Bool) async -> MetaPreview? {
+        guard let encoded = title.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) else { return nil }
+        let typePath = isSeries ? "series" : "movie"
+        guard let url = URL(string: "https://v3-cinemeta.strem.io/catalog/\(typePath)/top/search=\(encoded).json") else { return nil }
+        var req = URLRequest(url: url)
+        req.timeoutInterval = 8
+        guard let (data, resp) = try? await URLSession.shared.data(for: req),
+              let http = resp as? HTTPURLResponse,
+              (200..<300).contains(http.statusCode),
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let metas = json["metas"] as? [[String: Any]],
+              let first = metas.first,
+              let id = first["id"] as? String,
+              let name = first["name"] as? String else {
+            return nil
+        }
+        return MetaPreview(
+            id: id,
+            type: (first["type"] as? String) ?? typePath,
+            name: name,
+            poster: first["poster"] as? String,
+            background: first["background"] as? String,
+            logo: first["logo"] as? String,
+            description: first["description"] as? String,
+            releaseInfo: first["releaseInfo"] as? String,
+            imdbRating: first["imdbRating"] as? String,
+            genres: first["genres"] as? [String],
+            runtime: first["runtime"] as? String
         )
     }
 

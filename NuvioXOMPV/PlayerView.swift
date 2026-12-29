@@ -53,6 +53,13 @@ struct SubtitleCue: Identifiable {
 }
 
 @MainActor
+struct HLSQualityVariant: Identifiable, Hashable {
+    let id: String
+    let label: String
+    let url: URL
+    let bandwidth: Int
+}
+
 final class PlayerController: ObservableObject {
     @Published var player: AVPlayer?
     @Published var mpvController: MPVPlayerViewController?
@@ -84,6 +91,10 @@ final class PlayerController: ObservableObject {
     @Published var failoverNotice: String?
     @Published var isPiPActive: Bool = false
     @Published var scrubPreviewImage: UIImage?
+    @Published var hlsVariants: [HLSQualityVariant] = []
+    @Published var selectedHLSVariantId: String? = nil
+    private var hlsSourceURL: URL?
+    private var hlsSourceHeaders: [String: String] = [:]
     @Published var adaptiveGlassTint: Color? = nil
     var requestPiPToggle: (() -> Void)?
     var preferredAudioTrackName: String?
@@ -93,6 +104,7 @@ final class PlayerController: ObservableObject {
     private var didApplyInitialPlay: Bool = false
     private var resolveTask: Task<Void, Never>?
     private var imageGenerator: AVAssetImageGenerator?
+    private let scrubThumbnailCache = NSCache<NSNumber, UIImage>()
     private var videoOutput: AVPlayerItemVideoOutput?
     private var isHDRStream: Bool = false
     private var lastGlassSampleTime: Date = .distantPast
@@ -206,10 +218,20 @@ final class PlayerController: ObservableObject {
         let gen = AVAssetImageGenerator(asset: asset)
         gen.appliesPreferredTrackTransform = true
         gen.maximumSize = CGSize(width: 240, height: 136)
-        gen.requestedTimeToleranceBefore = CMTime(seconds: 2, preferredTimescale: 600)
-        gen.requestedTimeToleranceAfter = CMTime(seconds: 2, preferredTimescale: 600)
+        gen.requestedTimeToleranceBefore = CMTime(seconds: 4, preferredTimescale: 600)
+        gen.requestedTimeToleranceAfter = CMTime(seconds: 4, preferredTimescale: 600)
         self.imageGenerator = gen
 
+        if url.pathExtension.lowercased() == "m3u8" || url.absoluteString.lowercased().contains(".m3u8") {
+            if hlsSourceURL == nil {
+                hlsSourceURL = url
+                hlsSourceHeaders = reqHeaders
+            }
+            parseHLSVariantsIfNeeded(from: url, headers: reqHeaders)
+        } else {
+            hlsVariants = []
+            selectedHLSVariantId = nil
+        }
         self.isHDRStream = false
         self.adaptiveGlassTint = nil
         self.lastGlassSampleTime = .distantPast
@@ -251,6 +273,49 @@ final class PlayerController: ObservableObject {
         self.isPlaying = true
     }
 
+    func attachParkedMPV(
+        _ mpv: MPVPlayerViewController,
+        urls: [URL],
+        headers: [String: String],
+        defaultSpeed: Double,
+        volumeMultiplier: Float
+    ) {
+        self.allURLs = urls
+        self.headers = headers
+        self.defaultSpeed = Float(max(defaultSpeed, 0.5))
+        self.volumeMultiplier = volumeMultiplier
+        self.mpvController = mpv
+        self.isBuffering = false
+        self.playbackError = nil
+        self.isPlaying = mpv.isPlayerPlaying
+        self.requestPiPToggle = { [weak mpv] in
+            mpv?.togglePictureInPicture()
+        }
+        if let pipStartObserver { NotificationCenter.default.removeObserver(pipStartObserver) }
+        if let pipStopObserver { NotificationCenter.default.removeObserver(pipStopObserver) }
+        self.pipStartObserver = NotificationCenter.default.addObserver(
+            forName: playerPictureInPictureDidStartNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.isPiPActive = true
+            }
+        }
+        self.pipStopObserver = NotificationCenter.default.addObserver(
+            forName: playerPictureInPictureDidStopNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.isPiPActive = false
+            }
+        }
+        if mpv.isPictureInPictureActive() {
+            mpv.stopPictureInPicture()
+        }
+    }
+
     private func startAVPlayer(with url: URL, headers reqHeaders: [String: String]) {
         let assetOptions: [String: Any] = [
             "AVURLAssetHTTPHeaderFieldsKey": reqHeaders,
@@ -263,8 +328,8 @@ final class PlayerController: ObservableObject {
         let gen = AVAssetImageGenerator(asset: asset)
         gen.appliesPreferredTrackTransform = true
         gen.maximumSize = CGSize(width: 240, height: 136)
-        gen.requestedTimeToleranceBefore = CMTime(seconds: 2, preferredTimescale: 600)
-        gen.requestedTimeToleranceAfter = CMTime(seconds: 2, preferredTimescale: 600)
+        gen.requestedTimeToleranceBefore = CMTime(seconds: 4, preferredTimescale: 600)
+        gen.requestedTimeToleranceAfter = CMTime(seconds: 4, preferredTimescale: 600)
         self.imageGenerator = gen
         self.isHDRStream = false
         self.adaptiveGlassTint = nil
@@ -552,6 +617,69 @@ final class PlayerController: ObservableObject {
         updateActiveSubtitleCue(at: seconds)
     }
 
+    func switchHLSQuality(_ variant: HLSQualityVariant?) {
+        let resumeAt = currentSeconds
+        if let v = variant {
+            selectedHLSVariantId = v.id
+            startMPVPlayer(with: v.url, headers: hlsSourceHeaders)
+        } else if let baseURL = hlsSourceURL {
+            selectedHLSVariantId = nil
+            startMPVPlayer(with: baseURL, headers: hlsSourceHeaders)
+        } else {
+            return
+        }
+        if resumeAt > 1 {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in
+                self?.seek(to: resumeAt)
+            }
+        }
+    }
+
+    private func parseHLSVariantsIfNeeded(from url: URL, headers: [String: String]) {
+        Task { [weak self] in
+            var req = URLRequest(url: url)
+            req.timeoutInterval = 8
+            for (k, v) in headers { req.setValue(v, forHTTPHeaderField: k) }
+            guard let (data, resp) = try? await URLSession.shared.data(for: req),
+                  let http = resp as? HTTPURLResponse,
+                  (200..<300).contains(http.statusCode),
+                  let body = String(data: data, encoding: .utf8),
+                  body.contains("#EXT-X-STREAM-INF") else { return }
+
+            var parsed: [HLSQualityVariant] = []
+            let lines = body.components(separatedBy: .newlines)
+            var pendingInfo: String? = nil
+            for raw in lines {
+                let line = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+                if line.hasPrefix("#EXT-X-STREAM-INF:") {
+                    pendingInfo = line
+                } else if let info = pendingInfo, !line.isEmpty, !line.hasPrefix("#") {
+                    pendingInfo = nil
+                    guard let variantURL = URL(string: line, relativeTo: url)?.absoluteURL else { continue }
+                    var bw = 0
+                    if let r = info.range(of: #"BANDWIDTH=(\d+)"#, options: .regularExpression) {
+                        bw = Int(info[r].replacingOccurrences(of: "BANDWIDTH=", with: "")) ?? 0
+                    }
+                    var label = bw > 0 ? "\(max(1, bw / 1_000_000)) Mbps" : "Variant"
+                    if let r = info.range(of: #"RESOLUTION=(\d+)x(\d+)"#, options: .regularExpression) {
+                        let res = String(info[r]).replacingOccurrences(of: "RESOLUTION=", with: "")
+                        if let h = res.split(separator: "x").last {
+                            label = "\(h)p"
+                        }
+                    }
+                    if !parsed.contains(where: { $0.label == label }) {
+                        parsed.append(HLSQualityVariant(id: label, label: label, url: variantURL, bandwidth: bw))
+                    }
+                }
+            }
+            parsed.sort { $0.bandwidth > $1.bandwidth }
+            guard !parsed.isEmpty else { return }
+            await MainActor.run {
+                self?.hlsVariants = parsed
+            }
+        }
+    }
+
     func setVolume(_ volume: Float) {
         volumeMultiplier = volume
         mpvController?.setVolume(volume)
@@ -559,16 +687,24 @@ final class PlayerController: ObservableObject {
     }
 
     func requestScrubPreview(at seconds: Double) {
-        guard let gen = imageGenerator, seconds.isFinite, seconds >= 0 else { return }
+        guard seconds.isFinite, seconds >= 0 else { return }
+        let bucket = NSNumber(value: Int((seconds / 5.0).rounded()))
+        if let cached = scrubThumbnailCache.object(forKey: bucket) {
+            scrubPreviewImage = cached
+            return
+        }
+        guard let gen = imageGenerator else { return }
         scrubTask?.cancel()
         let time = CMTime(seconds: seconds, preferredTimescale: 600)
         scrubTask = Task { [weak self] in
-            try? await Task.sleep(nanoseconds: 60_000_000)
+            try? await Task.sleep(nanoseconds: 50_000_000)
             guard !Task.isCancelled else { return }
             let cgImg: CGImage? = try? await gen.image(at: time).image
             guard !Task.isCancelled, let cgImg else { return }
+            let image = UIImage(cgImage: cgImg)
             await MainActor.run {
-                self?.scrubPreviewImage = UIImage(cgImage: cgImg)
+                self?.scrubThumbnailCache.setObject(image, forKey: bucket)
+                self?.scrubPreviewImage = image
             }
         }
     }
@@ -644,6 +780,11 @@ final class PlayerController: ObservableObject {
         imageGenerator?.cancelAllCGImageGeneration()
         imageGenerator = nil
         scrubPreviewImage = nil
+        scrubThumbnailCache.removeAllObjects()
+        hlsVariants = []
+        selectedHLSVariantId = nil
+        hlsSourceURL = nil
+        hlsSourceHeaders = [:]
         videoOutput = nil
         adaptiveGlassTint = nil
         cleanupObservers()
@@ -932,7 +1073,10 @@ final class PlayerController: ObservableObject {
 
     private func updateActiveSubtitleCue(at time: Double) {
         guard !subtitleCues.isEmpty else {
-            if activeSubtitleCueText != nil { activeSubtitleCueText = nil }
+            if activeSubtitleCueText != nil {
+                activeSubtitleCueText = nil
+                mpvController?.setExternalPiPSubtitleText("")
+            }
             return
         }
         let adjusted = time - subtitleSyncOffset
@@ -943,8 +1087,12 @@ final class PlayerController: ObservableObject {
                     .trimmingCharacters(in: .whitespacesAndNewlines)
             }
             activeSubtitleCueText = text.isEmpty ? nil : text
+            mpvController?.setExternalPiPSubtitleText(text)
         } else {
-            if activeSubtitleCueText != nil { activeSubtitleCueText = nil }
+            if activeSubtitleCueText != nil {
+                activeSubtitleCueText = nil
+                mpvController?.setExternalPiPSubtitleText("")
+            }
         }
     }
 
@@ -1073,6 +1221,9 @@ struct PlayerView: View {
     @State private var resolvedNextSeason: Int?
     @State private var resolvedNextEpisode: Int?
     @State private var resolvedNextThumbURL: URL?
+    @State private var preloadedNextVideoId: String?
+    @State private var preloadedNextStreams: [StreamItem] = []
+    @State private var preloadNextTask: Task<Void, Never>?
     @State private var movieRecommendations: [MetaPreview] = []
     @State private var movieRecDismissed: Bool = false
     @State private var isLoadingMovieRec: Bool = false
@@ -1119,7 +1270,8 @@ struct PlayerView: View {
             }
 
             if let playbackError = controller.playbackError, !useWebFallback {
-                VStack(spacing: 12) {
+                let activeStreamURL = allURLs.indices.contains(controller.currentURLIndex) ? allURLs[controller.currentURLIndex] : allURLs.first
+                VStack(spacing: 14) {
                     Image(systemName: "exclamationmark.triangle.fill")
                         .font(.largeTitle)
                         .foregroundStyle(store.theme.accent)
@@ -1130,43 +1282,80 @@ struct PlayerView: View {
                         .font(.caption)
                         .foregroundStyle(.white.opacity(0.75))
                         .multilineTextAlignment(.center)
-                        .padding(.horizontal, 24)
-                    HStack(spacing: 12) {
-                        if let streamURL = (allURLs.indices.contains(controller.currentURLIndex) ? allURLs[controller.currentURLIndex] : allURLs.first) {
-                    popoverRow(
-                        title: "Open in \(store.externalPlayerIdRaw)",
-                        systemIcon: "arrow.up.forward.app"
-                    ) {
-                        openInExternalPlayer(streamURL)
-                    }
-                }
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(.horizontal, 6)
 
-                if allURLs.count > 1 {
-                            Button("Try Next Stream") {
+                    VStack(spacing: 10) {
+                        if allURLs.count > 1 {
+                            Button {
+                                store.markStreamHostUnhealthy(activeStreamURL?.host)
                                 let next = (controller.currentURLIndex + 1) % allURLs.count
+                                useWebFallback = false
                                 controller.loadStream(at: next)
+                            } label: {
+                                Label("Try Next Stream", systemImage: "arrow.right.circle.fill")
+                                    .font(.subheadline.weight(.semibold))
+                                    .lineLimit(1)
+                                    .minimumScaleFactor(0.85)
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 4)
                             }
                             .buttonStyle(.borderedProminent)
                             .tint(store.theme.accent)
                         }
-                        Button("Web Player") {
-                            controller.stopAndReleasePlayer()
-                            useWebFallback = true
-                        }
-                        .buttonStyle(.borderedProminent)
-                        .tint(store.theme.accent)
 
-                        Button("Retry") {
-                            useWebFallback = false
-                            controller.loadStream(at: controller.currentURLIndex)
+                        HStack(spacing: 10) {
+                            Button {
+                                useWebFallback = false
+                                controller.loadStream(at: controller.currentURLIndex)
+                            } label: {
+                                Label("Retry", systemImage: "arrow.clockwise")
+                                    .font(.subheadline.weight(.semibold))
+                                    .lineLimit(1)
+                                    .minimumScaleFactor(0.85)
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 4)
+                            }
+                            .buttonStyle(.bordered)
+                            .tint(.white)
+
+                            Button {
+                                controller.stopAndReleasePlayer()
+                                controller.playbackError = nil
+                                useWebFallback = true
+                            } label: {
+                                Label("Web Player", systemImage: "globe")
+                                    .font(.subheadline.weight(.semibold))
+                                    .lineLimit(1)
+                                    .minimumScaleFactor(0.85)
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 4)
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .tint(store.theme.accent)
                         }
-                        .buttonStyle(.bordered)
-                        .tint(.white)
+
+                        if let streamURL = activeStreamURL {
+                            Button {
+                                openInExternalPlayer(streamURL)
+                            } label: {
+                                Label("Open in \(store.externalPlayerIdRaw)", systemImage: "arrow.up.forward.app")
+                                    .font(.subheadline.weight(.medium))
+                                    .lineLimit(1)
+                                    .minimumScaleFactor(0.85)
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 4)
+                            }
+                            .buttonStyle(.bordered)
+                            .tint(.white.opacity(0.9))
+                        }
                     }
                 }
                 .padding(20)
+                .frame(maxWidth: 340)
                 .xoLiquidGlass(enabled: true, style: store.glassStyle, cornerRadius: 20)
                 .padding(.horizontal, 24)
+                .zIndex(10)
             } else if controller.isBuffering {
                 ProgressView("Loading stream…")
                     .tint(.white)
@@ -1551,6 +1740,7 @@ struct PlayerView: View {
         }
         .onReceive(playbackTick) { _ in
             controller.pollState()
+            preloadNextEpisodeIfNeeded()
             if store.skipIntroEnabled,
                let seg = activeSkipSegment,
                seg.autoSkip,
@@ -1585,15 +1775,29 @@ struct PlayerView: View {
             }
             if !hasLoadedStream {
                 hasLoadedStream = true
-                controller.load(
-                    urls: allURLs,
-                    headers: session.headers,
-                    resumePosition: session.resumePosition,
-                    defaultSpeed: store.defaultPlaybackSpeed,
-                    volumeMultiplier: store.nightMode.volumeMultiplier
-                )
-                fetchExternalSubtitles()
-            configureMetadataAndNextEpisode()
+                if let parked = PlayerPictureInPictureParking.shared.takeParkedIfMatching(sessionId: session.id) {
+                    controller.attachParkedMPV(
+                        parked,
+                        urls: allURLs,
+                        headers: session.headers,
+                        defaultSpeed: store.defaultPlaybackSpeed,
+                        volumeMultiplier: store.nightMode.volumeMultiplier
+                    )
+                    fetchExternalSubtitles()
+                    configureMetadataAndNextEpisode()
+                } else {
+                    controller.load(
+                        urls: allURLs,
+                        headers: session.headers,
+                        resumePosition: session.resumePosition,
+                        defaultSpeed: store.defaultPlaybackSpeed,
+                        volumeMultiplier: store.nightMode.volumeMultiplier
+                    )
+                    fetchExternalSubtitles()
+                    configureMetadataAndNextEpisode()
+                }
+                let motionProfile = store.resolvedMotionSmoothingProfile(isAnime: session.meta?.isAnime == true)
+                controller.mpvController?.setMotionInterpolation(motionProfile.enabled, tscale: motionProfile.tscale)
             }
         }
         .onChange(of: store.nightModeRaw) { _, _ in
@@ -1655,12 +1859,25 @@ struct PlayerView: View {
                 useWebFallback = true
             }
         }
+        .onReceive(NotificationCenter.default.publisher(for: playerPictureInPictureDidStartNotification)) { _ in
+            guard UIApplication.shared.applicationState == .active,
+                  let mpv = controller.mpvController,
+                  store.isPlayerPresented else { return }
+            _ = PlayerPictureInPictureParking.shared.park(player: mpv, sessionId: session.id)
+            saveProgress()
+            store.isMiniPlayerPlaying = true
+            store.isPlayerPresented = false
+        }
         .onDisappear {
             autoHideTask?.cancel()
             holdSpeedTask?.cancel()
             tempSubtitleTask?.cancel()
             hudMeterClearTask?.cancel()
             saveProgress()
+            let keepingParkedPiP = PlayerPictureInPictureParking.shared.hasParkedPlayer || controller.isPiPActive
+            if keepingParkedPiP {
+                return
+            }
             if store.activeSession == nil {
                 controller.stopAndReleasePlayer()
             } else {
@@ -1815,7 +2032,14 @@ struct PlayerView: View {
             }
             guard let idx = eps.firstIndex(where: { $0.season == s && $0.episode == e }),
                   idx + 1 < eps.count else { return }
-            let nextEp = eps[idx + 1]
+            var nextIdx = idx + 1
+            if store.skipFillerEpisodes {
+                while nextIdx < eps.count && eps[nextIdx].animeTag == .filler {
+                    nextIdx += 1
+                }
+            }
+            guard nextIdx < eps.count else { return }
+            let nextEp = eps[nextIdx]
             let nextId = !nextEp.id.isEmpty ? nextEp.id : "\(meta.id):\(nextEp.season ?? s):\(nextEp.episode ?? (e + 1))"
             await MainActor.run {
                 resolvedNextTitle = nextEp.displayTitle
@@ -1918,6 +2142,62 @@ struct PlayerView: View {
         }
     }
 
+    private func preloadNextEpisodeIfNeeded() {
+        guard store.preloadNextEpisodeSources,
+              let meta = session.meta,
+              meta.type != "movie",
+              let nextId = resolvedNextVideoId,
+              preloadedNextVideoId != nextId,
+              preloadNextTask == nil else { return }
+
+        let now = controller.currentSeconds
+        let duration = controller.durationSeconds
+        guard duration > 60 else { return }
+
+        let nearOutroOrPostCredits = skipSegments.contains { seg in
+            (seg.id == "outro" || seg.id == "post_credits") && now >= max(0, seg.startSeconds - 30)
+        }
+        let nearEnd = (duration - now) <= 150 || (now / duration) >= 0.85
+        guard nearOutroOrPostCredits || nearEnd else { return }
+
+        let targetSeason = resolvedNextSeason
+        let targetEpisode = resolvedNextEpisode
+        let currentSessionId = session.id
+        InAppLogBridge.shared.info(tag: "PlayNext/iOS", message: "Preloading next episode sources id=\(nextId) S\(targetSeason ?? 0)E\(targetEpisode ?? 0)")
+
+        preloadNextTask = Task {
+            var altId: String? = nil
+            if meta.id.hasPrefix("tmdb:"),
+               let ns = targetSeason, let ne = targetEpisode,
+               !nextId.hasPrefix("tt") {
+                let tmdbNum = meta.id.replacingOccurrences(of: "tmdb:", with: "")
+                if let imdb = await MetadataProviderService.shared.resolveIMDbId(tmdbId: tmdbNum, type: meta.type) {
+                    altId = "\(imdb):\(ns):\(ne)"
+                }
+            } else if meta.id.hasPrefix("tt"),
+                      let ns = targetSeason, let ne = targetEpisode,
+                      nextId != "\(meta.id):\(ns):\(ne)" {
+                altId = "\(meta.id):\(ns):\(ne)"
+            }
+
+            var collected: [StreamItem] = []
+            await store.fetchStreamsProgressive(type: meta.type, id: nextId, alternateId: altId) { batch in
+                collected = batch
+            }
+            await MainActor.run {
+                self.preloadNextTask = nil
+                guard self.session.id == currentSessionId,
+                      self.resolvedNextVideoId == nextId else { return }
+                let playable = collected.filter { $0.playableURL != nil }
+                if !playable.isEmpty {
+                    self.preloadedNextVideoId = nextId
+                    self.preloadedNextStreams = collected
+                    InAppLogBridge.shared.info(tag: "PlayNext/iOS", message: "Preloaded \(playable.count) playable streams for id=\(nextId)")
+                }
+            }
+        }
+    }
+
     private func playNextEpisode() {
         guard !isLoadingNextEpisode,
               let meta = session.meta,
@@ -1937,12 +2217,7 @@ struct PlayerView: View {
             var launched = false
             let launchFrom: ([StreamItem]) -> Void = { candidateStreams in
                 guard !launched else { return }
-                let ranked = candidateStreams.sorted { lhs, rhs in
-                    if store.preferCachedStreams && lhs.isCached != rhs.isCached {
-                        return lhs.isCached
-                    }
-                    return lhs.qualityScore > rhs.qualityScore
-                }
+                let ranked = store.prioritizeHealthyStreams(candidateStreams)
                 guard let best = ranked.first(where: { $0.playableURL != nil }),
                       let url = best.playableURL else { return }
                 launched = true
@@ -2002,6 +2277,13 @@ struct PlayerView: View {
                       let ns = targetSeason, let ne = targetEpisode,
                       nextId != "\(meta.id):\(ns):\(ne)" {
                 altId = "\(meta.id):\(ns):\(ne)"
+            }
+
+            if preloadedNextVideoId == nextId,
+               preloadedNextStreams.contains(where: { $0.playableURL != nil }) {
+                timeoutTask.cancel()
+                launchFrom(preloadedNextStreams)
+                return
             }
 
             var finalStreams: [StreamItem] = []
@@ -2092,47 +2374,83 @@ struct PlayerView: View {
         guard !isLoadingMovieRec else { return }
         isLoadingMovieRec = true
         UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+        showTempNoticeOnly("Loading \(rec.name)…")
         saveProgress()
+        let currentSessionId = session.id
+        InAppLogBridge.shared.info(tag: "UpNext/iOS", message: "Starting recommended movie id=\(rec.id) title=\(rec.name)")
+
         Task {
+            var launched = false
+            let launchFrom: ([StreamItem]) -> Void = { candidateStreams in
+                guard !launched else { return }
+                let ranked = store.prioritizeHealthyStreams(candidateStreams)
+                guard let best = ranked.first(where: { $0.playableURL != nil }),
+                      let url = best.playableURL else { return }
+                launched = true
+                let fallbacks = ranked.compactMap(\.playableURL).filter { $0 != url }
+                InAppLogBridge.shared.info(tag: "UpNext/iOS", message: "Launching recommended movie host=\(url.host ?? "unknown") fallbacks=\(fallbacks.count)")
+                Task { @MainActor in
+                    guard self.session.id == currentSessionId else { return }
+                    self.isLoadingMovieRec = false
+                    self.controller.stopAndReleasePlayer()
+                    self.store.startPlayback(
+                        title: rec.name,
+                        subtitle: rec.releaseInfo,
+                        episodeTitle: nil,
+                        episodeOverview: rec.description,
+                        logoURL: rec.logoURL,
+                        url: url,
+                        headers: best.requestHeaders,
+                        fallbackURLs: Array(fallbacks.prefix(5)),
+                        qualityBadges: best.detectedBadges,
+                        meta: rec,
+                        videoId: nil,
+                        season: nil,
+                        episode: nil,
+                        resumePosition: 0
+                    )
+                }
+            }
+
+            // Safety timeout so the recommendation card never stays stuck on Loading…
+            let timeoutTask = Task {
+                try? await Task.sleep(nanoseconds: 12_000_000_000)
+                await MainActor.run {
+                    if self.isLoadingMovieRec && self.session.id == currentSessionId {
+                        self.isLoadingMovieRec = false
+                        self.showTempSubtitlesNotice("Timed out loading \(rec.name)")
+                        InAppLogBridge.shared.warn(tag: "UpNext/iOS", message: "Timed out after 12s for id=\(rec.id)")
+                    }
+                }
+            }
+
             var altId: String? = nil
             if rec.id.hasPrefix("tmdb:") {
                 let tmdbNum = rec.id.replacingOccurrences(of: "tmdb:", with: "")
                 altId = await MetadataProviderService.shared.resolveIMDbId(tmdbId: tmdbNum, type: rec.type)
             }
-            let streams = await store.fetchStreams(type: rec.type, id: rec.id, alternateId: altId)
-            let ranked = streams.sorted { lhs, rhs in
-                if store.preferCachedStreams && lhs.isCached != rhs.isCached {
-                    return lhs.isCached
+
+            var finalStreams: [StreamItem] = []
+            await store.fetchStreamsProgressive(type: rec.type, id: rec.id, alternateId: altId) { batch in
+                finalStreams = batch
+                if !launched, batch.contains(where: { $0.playableURL != nil }) {
+                    timeoutTask.cancel()
+                    launchFrom(batch)
                 }
-                return lhs.qualityScore > rhs.qualityScore
             }
-            guard let best = ranked.first(where: { $0.playableURL != nil }),
-                  let url = best.playableURL else {
+            timeoutTask.cancel()
+
+            if !launched {
+                launchFrom(finalStreams)
+            }
+            if !launched {
                 await MainActor.run {
-                    isLoadingMovieRec = false
-                    showTempSubtitlesNotice("No streams found for \(rec.name)")
+                    if self.session.id == currentSessionId {
+                        self.isLoadingMovieRec = false
+                        self.showTempSubtitlesNotice("No streams found for \(rec.name)")
+                        InAppLogBridge.shared.warn(tag: "UpNext/iOS", message: "No playable streams found for id=\(rec.id) (total=\(finalStreams.count))")
+                    }
                 }
-                return
-            }
-            let fallbacks = ranked.compactMap(\.playableURL).filter { $0 != url }
-            await MainActor.run {
-                isLoadingMovieRec = false
-                store.startPlayback(
-                    title: rec.name,
-                    subtitle: rec.releaseInfo,
-                    episodeTitle: nil,
-                    episodeOverview: rec.description,
-                    logoURL: rec.logoURL,
-                    url: url,
-                    headers: best.requestHeaders,
-                    fallbackURLs: Array(fallbacks.prefix(5)),
-                    qualityBadges: best.detectedBadges,
-                    meta: rec,
-                    videoId: nil,
-                    season: nil,
-                    episode: nil,
-                    resumePosition: 0
-                )
             }
         }
     }
@@ -2582,6 +2900,18 @@ struct PlayerView: View {
                             Image(uiImage: img)
                                 .resizable()
                                 .scaledToFill()
+                        } else if let fallbackURL = resolvedNextThumbURL ?? session.meta?.backgroundURL ?? session.meta?.posterURL {
+                            AsyncImage(url: fallbackURL) { phase in
+                                if case .success(let img) = phase {
+                                    img.resizable().scaledToFill()
+                                } else {
+                                    ZStack {
+                                        store.theme.gradient
+                                        Image(systemName: "film")
+                                            .foregroundStyle(.white.opacity(0.85))
+                                    }
+                                }
+                            }
                         } else {
                             ZStack {
                                 store.theme.gradient
@@ -2972,6 +3302,73 @@ struct PlayerView: View {
             Toggle("Bg Per Line", isOn: $store.subtitleBgPerLine)
                 .font(.caption)
                 .foregroundStyle(.white)
+
+            Divider().overlay(Color.white.opacity(0.12)).padding(.vertical, 2)
+
+            Text("FONT")
+                .font(.caption2.weight(.bold))
+                .foregroundStyle(.white.opacity(0.55))
+            HStack(spacing: 6) {
+                ForEach(["System", "Rounded", "Serif", "Mono"], id: \.self) { font in
+                    let selected = store.subtitleFontFamily == font
+                    Button {
+                        store.subtitleFontFamily = font
+                        controller.mpvController?.applyQuickSubtitleAppearance(fontFamily: font, outlineStyle: store.subtitleOutlineStyle, colorHex: store.subtitleColorHex)
+                    } label: {
+                        Text(font)
+                            .font(.caption2.weight(.bold))
+                            .foregroundStyle(selected ? .black : .white)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 4)
+                            .background(selected ? Color.white : Color.white.opacity(0.12), in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+
+            Text("OUTLINE STYLE")
+                .font(.caption2.weight(.bold))
+                .foregroundStyle(.white.opacity(0.55))
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 6) {
+                    ForEach(["Classic", "Glow", "Halo", "Box", "None"], id: \.self) { style in
+                        let selected = store.subtitleOutlineStyle == style
+                        Button {
+                            store.subtitleOutlineStyle = style
+                            controller.mpvController?.applyQuickSubtitleAppearance(fontFamily: store.subtitleFontFamily, outlineStyle: style, colorHex: store.subtitleColorHex)
+                        } label: {
+                            Text(style)
+                                .font(.caption2.weight(.bold))
+                                .foregroundStyle(selected ? .black : .white)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 4)
+                                .background(selected ? Color.white : Color.white.opacity(0.12), in: Capsule())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+
+            Text("COLOR")
+                .font(.caption2.weight(.bold))
+                .foregroundStyle(.white.opacity(0.55))
+            HStack(spacing: 10) {
+                ForEach([("#FFFFFF", Color.white), ("#FFE066", Color.yellow), ("#66E0FF", Color.cyan), ("#A8FF60", Color.green)], id: \.0) { hex, swatch in
+                    let selected = store.subtitleColorHex.uppercased() == hex
+                    Button {
+                        store.subtitleColorHex = hex
+                        controller.mpvController?.applyQuickSubtitleAppearance(fontFamily: store.subtitleFontFamily, outlineStyle: store.subtitleOutlineStyle, colorHex: hex)
+                    } label: {
+                        Circle()
+                            .fill(swatch)
+                            .frame(width: 22, height: 22)
+                            .overlay(
+                                Circle().strokeBorder(selected ? store.theme.accent : Color.white.opacity(0.25), lineWidth: selected ? 2.5 : 1)
+                            )
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
         }
     }
 
@@ -3177,6 +3574,26 @@ struct PlayerView: View {
                                                 Image(systemName: "film")
                                                     .font(.system(size: 16, weight: .medium))
                                                     .foregroundStyle(.white.opacity(0.45))
+                                            }
+                                        }
+
+                                        if let meta = session.meta {
+                                            let ratio = store.episodeProgressRatio(meta: meta, season: ep.seasonNumber, episode: ep.episodeNumber)
+                                            if ratio > 0 {
+                                                VStack {
+                                                    Spacer()
+                                                    GeometryReader { geo in
+                                                        ZStack(alignment: .leading) {
+                                                            Capsule().fill(Color.white.opacity(0.28))
+                                                            Capsule()
+                                                                .fill(ratio >= 0.98 ? Color.green : store.theme.accent)
+                                                                .frame(width: max(4, geo.size.width * ratio))
+                                                        }
+                                                    }
+                                                    .frame(height: 3.5)
+                                                }
+                                                .padding(.horizontal, 4)
+                                                .padding(.bottom, 2)
                                             }
                                         }
 
@@ -3448,6 +3865,111 @@ struct PlayerView: View {
                     }
                 }
                 .padding(.bottom, 6)
+
+                Text("ANIME4K / UPSCALING")
+                    .font(.caption2.weight(.bold))
+                    .foregroundStyle(.white.opacity(0.55))
+                    .padding(.bottom, 2)
+
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 6) {
+                        ForEach(["Off", "Fast", "Sharp HQ", "Line Recovery"], id: \.self) { mode in
+                            let selected = store.anime4KModeRaw == mode
+                            Button {
+                                store.anime4KModeRaw = mode
+                                controller.mpvController?.applyAnime4KMode(mode)
+                                showTempNoticeOnly("Upscaling: \(mode)")
+                            } label: {
+                                Text(mode)
+                                    .font(.caption2.weight(.bold))
+                                    .foregroundStyle(selected ? .black : .white)
+                                    .padding(.horizontal, 9)
+                                    .padding(.vertical, 5)
+                                    .background(selected ? Color.white : Color.white.opacity(0.12), in: Capsule())
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
+                .padding(.bottom, 6)
+
+                let isCurrentAnime = session.meta?.isAnime == true
+                let motionModes = isCurrentAnime ? NuvioXOStore.animeMotionSmoothingModes : NuvioXOStore.liveActionMotionSmoothingModes
+                let activeMotionRaw = isCurrentAnime ? store.animeMotionSmoothingRaw : store.liveActionMotionSmoothingRaw
+
+                Text(isCurrentAnime ? "ANIME MOTION SMOOTHING" : "LIVE-ACTION SMOOTHING")
+                    .font(.caption2.weight(.bold))
+                    .foregroundStyle(.white.opacity(0.55))
+                    .padding(.bottom, 2)
+
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 6) {
+                        ForEach(motionModes, id: \.self) { mode in
+                            let selected = activeMotionRaw == mode
+                            Button {
+                                if isCurrentAnime {
+                                    store.animeMotionSmoothingRaw = mode
+                                } else {
+                                    store.liveActionMotionSmoothingRaw = mode
+                                }
+                                let profile = store.resolvedMotionSmoothingProfile(isAnime: isCurrentAnime)
+                                controller.mpvController?.setMotionInterpolation(profile.enabled, tscale: profile.tscale)
+                                showTempNoticeOnly("Smoothing: \(profile.label)")
+                            } label: {
+                                Text(mode)
+                                    .font(.caption2.weight(.bold))
+                                    .foregroundStyle(selected ? .black : .white)
+                                    .padding(.horizontal, 9)
+                                    .padding(.vertical, 5)
+                                    .background(selected ? Color.white : Color.white.opacity(0.12), in: Capsule())
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
+                .padding(.bottom, 6)
+
+                if !controller.hlsVariants.isEmpty {
+                    Text("HLS QUALITY")
+                        .font(.caption2.weight(.bold))
+                        .foregroundStyle(.white.opacity(0.55))
+                        .padding(.bottom, 2)
+
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 6) {
+                            let isAuto = controller.selectedHLSVariantId == nil
+                            Button {
+                                controller.switchHLSQuality(nil)
+                                showTempNoticeOnly("Quality: Auto")
+                            } label: {
+                                Text("Auto")
+                                    .font(.caption2.weight(.bold))
+                                    .foregroundStyle(isAuto ? .black : .white)
+                                    .padding(.horizontal, 9)
+                                    .padding(.vertical, 5)
+                                    .background(isAuto ? Color.white : Color.white.opacity(0.12), in: Capsule())
+                            }
+                            .buttonStyle(.plain)
+
+                            ForEach(controller.hlsVariants) { variant in
+                                let selected = controller.selectedHLSVariantId == variant.id
+                                Button {
+                                    controller.switchHLSQuality(variant)
+                                    showTempNoticeOnly("Quality: \(variant.label)")
+                                } label: {
+                                    Text(variant.label)
+                                        .font(.caption2.weight(.bold))
+                                        .foregroundStyle(selected ? .black : .white)
+                                        .padding(.horizontal, 9)
+                                        .padding(.vertical, 5)
+                                        .background(selected ? Color.white : Color.white.opacity(0.12), in: Capsule())
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                    }
+                    .padding(.bottom, 6)
+                }
 
                 Text("ASPECT RATIO")
                     .font(.caption2.weight(.bold))
@@ -3771,7 +4293,19 @@ struct PlayerView: View {
         }
         if let appURL = URL(string: target) {
             if controller.isPlaying { controller.togglePlayPause() }
-            UIApplication.shared.open(appURL)
+            UIApplication.shared.open(appURL) { success in
+                if !success {
+                    Task { @MainActor in
+                        withAnimation(.easeInOut(duration: 0.2)) {
+                            tempSubtitleNotice = "\(store.externalPlayerIdRaw) is not installed"
+                        }
+                        try? await Task.sleep(nanoseconds: 2_500_000_000)
+                        withAnimation(.easeOut(duration: 0.25)) {
+                            tempSubtitleNotice = nil
+                        }
+                    }
+                }
+            }
         }
     }
 

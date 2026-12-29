@@ -64,33 +64,40 @@ struct HomeView: View {
                             .padding(.top, 8)
                     }
 
-                    if store.showContinueWatching && !store.continueWatching.isEmpty {
-                        continueWatchingShelf
-                    }
-
-                    if store.showStreamingHeroCards {
-                        streamingServicesShelf
-                    }
-
-                    if !store.homeGenres.isEmpty {
-                        genresShelf
-                    }
-
-                    if !store.homeCollections.isEmpty {
-                        collectionsShelf
-                    }
-
-                    if store.isLoadingHome && store.homeSections.isEmpty {
-                        loadingSkeleton
-                    } else if let error = store.homeError, store.homeSections.isEmpty {
-                        emptyState(message: error)
-                    } else {
-                        ForEach(store.homeSections) { section in
-                            catalogShelf(section)
+                    ForEach(store.homeShelfOrder) { shelf in
+                        if store.isHomeShelfVisible(shelf) {
+                            switch shelf {
+                            case .continueWatching:
+                                if store.showContinueWatching && !store.continueWatching.isEmpty {
+                                    continueWatchingShelf
+                                }
+                            case .streamingServices:
+                                if store.showStreamingHeroCards {
+                                    streamingServicesShelf
+                                }
+                            case .genres:
+                                if !store.homeGenres.isEmpty {
+                                    genresShelf
+                                }
+                            case .collections:
+                                if !store.homeCollections.isEmpty {
+                                    collectionsShelf
+                                }
+                            case .catalogs:
+                                if store.isLoadingHome && store.homeSections.isEmpty {
+                                    loadingSkeleton
+                                } else if let error = store.homeError, store.homeSections.isEmpty {
+                                    emptyState(message: error)
+                                } else {
+                                    ForEach(store.homeSections) { section in
+                                        catalogShelf(section)
+                                    }
+                                }
+                            case .quickTools:
+                                quickToolsShelf
+                            }
                         }
                     }
-
-                    quickToolsShelf
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.bottom, store.activeSession != nil ? 138 : 96)
@@ -635,6 +642,19 @@ struct HomeView: View {
                         .contentShape(Rectangle())
                         .contextMenu {
                             Button {
+                                continueWatchingSheetTarget = item
+                            } label: {
+                                Label("Resume / Switch Source", systemImage: "play.circle.fill")
+                            }
+                            Button {
+                                if !store.isWatched(item.meta) {
+                                    store.toggleWatched(item.meta)
+                                }
+                                store.removeProgress(item)
+                            } label: {
+                                Label("Mark Watched", systemImage: "checkmark.circle")
+                            }
+                            Button {
                                 continueWatchingDetailsTarget = item.meta
                             } label: {
                                 Label("View Details", systemImage: "info.circle")
@@ -659,7 +679,7 @@ struct HomeView: View {
             NavigationLink {
                 CatalogGridView(section: section, namespace: namespace)
             } label: {
-                sectionHeader(title: section.title, subtitle: section.addonName, showViewAll: true)
+                sectionHeader(title: section.title, subtitle: store.showCatalogSourceLabels ? section.addonName : nil, showViewAll: true)
             }
             .buttonStyle(.plain)
 
@@ -1076,9 +1096,11 @@ struct StreamingServiceDetailView: View {
                                             Text(section.title)
                                                 .font(.title3.bold())
                                                 .foregroundStyle(.white)
-                                            Text(section.addonName)
-                                                .font(.caption)
-                                                .foregroundStyle(.secondary)
+                                            if store.showCatalogSourceLabels {
+                                                Text(section.addonName)
+                                                    .font(.caption)
+                                                    .foregroundStyle(.secondary)
+                                            }
                                         }
                                         Spacer()
                                         HStack(spacing: 4) {
@@ -1284,9 +1306,11 @@ struct GenreDetailView: View {
                                             Text(section.title)
                                                 .font(.title3.bold())
                                                 .foregroundStyle(.white)
-                                            Text(section.addonName)
-                                                .font(.caption)
-                                                .foregroundStyle(.secondary)
+                                            if store.showCatalogSourceLabels {
+                                                Text(section.addonName)
+                                                    .font(.caption)
+                                                    .foregroundStyle(.secondary)
+                                            }
                                         }
                                         Spacer()
                                         HStack(spacing: 4) {
@@ -1576,7 +1600,7 @@ struct CatalogGridView: View {
                 ScrollView {
                     VStack(spacing: 16) {
                         HStack {
-                            Text("\(section.addonName) • \(items.count) titles")
+                            Text(store.showCatalogSourceLabels ? "\(section.addonName) • \(items.count) titles" : "\(items.count) titles")
                                 .font(.caption.weight(.medium))
                                 .foregroundStyle(.secondary)
                             Spacer()

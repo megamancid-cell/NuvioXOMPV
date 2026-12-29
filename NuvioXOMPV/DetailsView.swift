@@ -423,7 +423,12 @@ struct DetailsView: View {
             Button {
                 openPrimaryStreamPicker()
             } label: {
-                Label((preview.type == "series" || preview.type == "anime") ? "Play Episode" : "Play", systemImage: "play.fill")
+                let isSeries = (preview.type == "series" || preview.type == "anime")
+                let isWatchedMovie = !isSeries && store.isWatched(activeMeta)
+                Label(
+                    isSeries ? "Play Episode" : (isWatchedMovie ? "Watch Again" : "Play"),
+                    systemImage: isWatchedMovie ? "arrow.counterclockwise" : "play.fill"
+                )
                     .font(.headline.weight(.bold))
                     .foregroundStyle(.white)
                     .frame(maxWidth: .infinity)
@@ -1065,9 +1070,26 @@ struct DetailsView: View {
             .frame(width: 118, height: 68)
             .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
             .overlay {
-                Image(systemName: "play.circle.fill")
-                    .font(.title2)
-                    .foregroundStyle(.white.opacity(0.85))
+                ZStack(alignment: .bottom) {
+                    Image(systemName: "play.circle.fill")
+                        .font(.title2)
+                        .foregroundStyle(.white.opacity(0.85))
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    let ratio = store.episodeProgressRatio(meta: activeMeta, season: ep.seasonNumber, episode: ep.episodeNumber)
+                    if ratio > 0 {
+                        GeometryReader { geo in
+                            ZStack(alignment: .leading) {
+                                Capsule().fill(Color.white.opacity(0.28))
+                                Capsule()
+                                    .fill(ratio >= 0.98 ? Color.green : store.theme.accent)
+                                    .frame(width: max(4, geo.size.width * ratio))
+                            }
+                        }
+                        .frame(height: 3.5)
+                        .padding(.horizontal, 6)
+                        .padding(.bottom, 5)
+                    }
+                }
             }
 
             VStack(alignment: .leading, spacing: 4) {
