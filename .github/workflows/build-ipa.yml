@@ -53,6 +53,9 @@ jobs:
             echo "Error: .app bundle not found"
             exit 1
           fi
+          echo "Compiled UIBackgroundModes:"
+          /usr/libexec/PlistBuddy -c "Print :UIBackgroundModes" "$APP_PATH/Info.plist"
+          /usr/libexec/PlistBuddy -c "Print :UIBackgroundModes" "$APP_PATH/Info.plist" | grep -q "audio" || { echo "Error: audio missing from UIBackgroundModes"; exit 1; }
           rm -rf Payload NuvioXOMPV.ipa
           mkdir -p Payload
           cp -R "$APP_PATH" Payload/
