@@ -20,10 +20,10 @@ targets:
         excludes:
           - Config/**
           - Resources/Info.plist
-    info:
-      path: NuvioXOMPV/Resources/Info.plist
     settings:
       base:
+        INFOPLIST_FILE: NuvioXOMPV/Resources/Info.plist
+        GENERATE_INFOPLIST_FILE: "NO"
         PRODUCT_BUNDLE_IDENTIFIER: com.nuvio.xo.mpv
         PRODUCT_NAME: NuvioXOMPV
         MARKETING_VERSION: "1.0.0"
