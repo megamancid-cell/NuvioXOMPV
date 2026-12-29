@@ -9,14 +9,88 @@ import Libavfilter
 
 // MARK: - Pure Swift Logging & Protocol Stubs (replacing ComposeApp bridge)
 
+struct InAppLogEntry: Identifiable, Hashable {
+    let id: UUID
+    let timestamp: Date
+    let level: String
+    let tag: String
+    let message: String
+
+    var formattedLine: String {
+        let df = InAppLogBridge.timestampFormatter
+        return "[\(df.string(from: timestamp))] [\(level)] [\(tag)] \(message)"
+    }
+}
+
 final class InAppLogBridge {
     static let shared = InAppLogBridge()
+    static let didUpdateNotification = Notification.Name("NuvioInAppLogDidUpdate")
+    fileprivate static let timestampFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.dateFormat = "HH:mm:ss.SSS"
+        return f
+    }()
+
     private let logger = Logger(subsystem: "com.nuvio.xo.mpv", category: "Player")
-    func info(tag: String, message: String) { logger.info("[\(tag, privacy: .public)] \(message, privacy: .public)") }
-    func warn(tag: String, message: String) { logger.warning("[\(tag, privacy: .public)] \(message, privacy: .public)") }
-    func error(tag: String, message: String) { logger.error("[\(tag, privacy: .public)] \(message, privacy: .public)") }
+    private let lock = NSLock()
+    private var entries: [InAppLogEntry] = []
+    private let maxEntries = 500
+
+    private func append(level: String, tag: String, message: String) {
+        let entry = InAppLogEntry(id: UUID(), timestamp: Date(), level: level, tag: tag, message: message)
+        lock.lock()
+        entries.append(entry)
+        if entries.count > maxEntries {
+            entries.removeFirst(entries.count - maxEntries)
+        }
+        lock.unlock()
+        NotificationCenter.default.post(name: Self.didUpdateNotification, object: nil)
+    }
+
+    static func timestampString(_ date: Date) -> String {
+        timestampFormatter.string(from: date)
+    }
+
+    func snapshot() -> [InAppLogEntry] {
+        lock.lock()
+        defer { lock.unlock() }
+        return entries
+    }
+
+    func clear() {
+        lock.lock()
+        entries.removeAll()
+        lock.unlock()
+        NotificationCenter.default.post(name: Self.didUpdateNotification, object: nil)
+    }
+
+    func exportText(filter: ((InAppLogEntry) -> Bool)? = nil) -> String {
+        let list = snapshot()
+        let filtered = filter.map { list.filter($0) } ?? list
+        return filtered.map(\.formattedLine).joined(separator: "\n")
+    }
+
+    func info(tag: String, message: String) {
+        logger.info("[\(tag, privacy: .public)] \(message, privacy: .public)")
+        append(level: "INFO", tag: tag, message: message)
+    }
+
+    func warn(tag: String, message: String) {
+        logger.warning("[\(tag, privacy: .public)] \(message, privacy: .public)")
+        append(level: "WARN", tag: tag, message: message)
+    }
+
+    func error(tag: String, message: String) {
+        logger.error("[\(tag, privacy: .public)] \(message, privacy: .public)")
+        append(level: "ERROR", tag: tag, message: message)
+    }
+
     func mpv(platform: String, prefix: String, level: String, message: String) {
         logger.debug("[\(platform, privacy: .public)/\(prefix, privacy: .public)/\(level, privacy: .public)] \(message, privacy: .public)")
+        let upper = level.uppercased()
+        if upper == "WARN" || upper == "ERROR" || upper == "FATAL" || upper == "INFO" {
+            append(level: upper, tag: "MPV/\(prefix)", message: message)
+        }
     }
 }
 
@@ -750,7 +824,7 @@ final class MPVPlayerViewController: UIViewController {
         setSetupOption("hwdec-software-fallback", "300")
         setSetupOption("hwdec-extra-frames", Self.isMemoryConstrained ? "1" : "3")
         setSetupOption("ao", Self.defaultAudioOutput)
-        setSetupOption("audio-exclusive", "yes")
+        setSetupOption("audio-exclusive", "no")
         setSetupOption("audio-channels", "auto")
         setSetupOption("audio-fallback-to-null", "yes")
         setSetupOption("volume-max", "200")
@@ -889,6 +963,10 @@ final class MPVPlayerViewController: UIViewController {
 
     @objc private func willResignActive() {
         guard mpv != nil else { return }
+        if isPlayerPlaying && !isEmbeddedPreviewMode {
+            activateAudioSessionForPlayback()
+        }
+        pictureInPictureController?.updatePlaybackState()
         let coreGeneration = mpvGeneration
         mpvQueue.async { [weak self] in
             guard let self, self.mpvGeneration == coreGeneration, self.mpv != nil else { return }
@@ -910,6 +988,7 @@ final class MPVPlayerViewController: UIViewController {
             guard let self, self.mpvGeneration == coreGeneration, self.mpv != nil else { return }
             self.hwdecBeforeBackground = self.getString("hwdec-current")
         }
+        InAppLogBridge.shared.info(tag: "BG/iOS", message: "enterBackground isPlaying=\(isPlayerPlaying) pipSupported=\(pictureInPictureController?.isSupported == true) pipActive=\(pictureInPictureController?.isPictureInPictureActive == true)")
         if isPlayerPlaying {
             activateAudioSessionForPlayback()
         }
@@ -921,14 +1000,34 @@ final class MPVPlayerViewController: UIViewController {
 
     func beginBackgroundGracePeriod() {
         cancelBackgroundGracePeriod()
-        if isPlayerPlaying {
+        if isPlayerPlaying && !isEmbeddedPreviewMode {
             activateAudioSessionForPlayback()
         }
         // Never disable video while PiP is starting or active.
         if pictureInPictureController?.keepsPlaybackAlive == true {
             return
         }
+        // Give AVPictureInPictureController a brief window to finish auto-start before dropping vid.
+        if pictureInPictureController?.isSupported == true && isPlayerPlaying {
+            let workItem = DispatchWorkItem { [weak self] in
+                guard let self, self.mpv != nil, !self.isPlayerDestroyed else { return }
+                self.backgroundGraceWorkItem = nil
+                guard UIApplication.shared.applicationState == .background else { return }
+                if self.pictureInPictureController?.keepsPlaybackAlive == true {
+                    return
+                }
+                if self.isPlayerPlaying && !self.isEmbeddedPreviewMode {
+                    self.activateAudioSessionForPlayback()
+                }
+                InAppLogBridge.shared.info(tag: "BG/iOS", message: "Grace period ended: setting vid=no for background audio")
+                self.setStringProperty("vid", "no")
+            }
+            backgroundGraceWorkItem = workItem
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.35, execute: workItem)
+            return
+        }
         // Disable video decoding in background to prevent iOS GPU termination while keeping audio playing.
+        InAppLogBridge.shared.info(tag: "BG/iOS", message: "Setting vid=no immediately (pipSupported=\(pictureInPictureController?.isSupported == true), isPlaying=\(isPlayerPlaying))")
         setStringProperty("vid", "no")
     }
 
@@ -1184,6 +1283,7 @@ final class MPVPlayerViewController: UIViewController {
     func playPlayback() {
         guard mpv != nil else { return }
         if !isEmbeddedPreviewMode {
+            activateAudioSessionForPlayback()
             publishNowPlayingForPlaybackSession()
         }
         setFlag("pause", false)

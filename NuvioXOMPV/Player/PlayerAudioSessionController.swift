@@ -87,8 +87,10 @@ final class PlayerAudioSessionController: NSObject, CXCallObserverDelegate {
                 try session.setCategory(.playback, mode: .moviePlayback, policy: policy, options: options)
             }
             try session.setActive(true)
+            InAppLogBridge.shared.info(tag: "Audio/iOS", message: "Session active policy=\(policy == .longFormVideo ? "longFormVideo" : "default") mixing=\(mixing)")
             onConfigurationChanged?()
         } catch {
+            InAppLogBridge.shared.error(tag: "Audio/iOS", message: "Failed to activate audio session (mixing=\(mixing)): \(error.localizedDescription)")
             print("[NowPlaying] Failed to activate audio session (call mixing: \(mixing)): \(error)")
         }
     }

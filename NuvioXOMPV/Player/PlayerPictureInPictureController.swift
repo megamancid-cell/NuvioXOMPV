@@ -93,6 +93,7 @@ final class PlayerPictureInPictureController: NSObject,
 
     func start() {
         guard let controller, !controller.isPictureInPictureActive, !isStarting else { return }
+        InAppLogBridge.shared.info(tag: "PiP/iOS", message: "start() possible=\(controller.isPictureInPicturePossible) receivedFrame=\(receivedFrame) isPlaying=\(owner?.isPlayerPlaying == true) dv=\(convertsDolbyVision)")
         updatePlaybackState()
         metalLayer?.nuvioPiPConsumesVideo = true
         stopRequested = false
@@ -111,6 +112,7 @@ final class PlayerPictureInPictureController: NSObject,
             if controller.isPictureInPicturePossible {
                 controller.startPictureInPicture()
             } else {
+                InAppLogBridge.shared.warn(tag: "PiP/iOS", message: "start() aborted: isPictureInPicturePossible still false (receivedFrame=\(self.receivedFrame))")
                 self.metalLayer?.nuvioPiPConsumesVideo = self.isBackground
             }
         }
@@ -230,6 +232,7 @@ final class PlayerPictureInPictureController: NSObject,
         hasReceivedFrame = true
         frameLock.unlock()
         if firstFrame {
+            InAppLogBridge.shared.info(tag: "PiP/iOS", message: "First PiP frame enqueued (pts=\(String(format: "%.2f", pts)), dv=\(dolbyVision))")
             DispatchQueue.main.async { [weak self] in
                 guard let self else { return }
                 self.frameLock.lock()
@@ -283,6 +286,10 @@ final class PlayerPictureInPictureController: NSObject,
         shouldReturnToInline = false
         stopRequested = false
         metalLayer?.nuvioPiPConsumesVideo = true
+        InAppLogBridge.shared.info(tag: "PiP/iOS", message: "enteredBackground possible=\(controller?.isPictureInPicturePossible == true) receivedFrame=\(receivedFrame) isPlaying=\(owner?.isPlayerPlaying == true) keepsAlive=\(keepsPlaybackAlive)")
+        if !keepsPlaybackAlive, receivedFrame, owner?.isPlayerPlaying == true {
+            controller?.invalidatePlaybackState()
+        }
         if !keepsPlaybackAlive, receivedFrame, owner?.isPlayerPlaying == true,
            controller?.isPictureInPicturePossible == true {
             isStarting = true
@@ -375,6 +382,7 @@ final class PlayerPictureInPictureController: NSObject,
         systemStartInProgress = false
         isActive = true
         hasPresentedPictureInPicture = true
+        InAppLogBridge.shared.info(tag: "PiP/iOS", message: "didStartPictureInPicture")
         owner?.setPictureInPicturePlaceholderVisible(true)
         NotificationCenter.default.post(name: playerPictureInPictureDidStartNotification, object: nil)
         restoreInlineIfReady()
@@ -388,6 +396,7 @@ final class PlayerPictureInPictureController: NSObject,
 
     func pictureInPictureController(_ pictureInPictureController: AVPictureInPictureController,
                                    failedToStartPictureInPictureWithError error: Error) {
+        InAppLogBridge.shared.error(tag: "PiP/iOS", message: "failedToStart: \(error.localizedDescription)")
         cancelInlinePresentationWait()
         owner?.setPictureInPicturePlaceholderVisible(false)
         handoffGeneration &+= 1
@@ -422,6 +431,7 @@ final class PlayerPictureInPictureController: NSObject,
         stopRequested = false
         shouldReturnToInline = false
         metalLayer?.nuvioPiPConsumesVideo = isBackground
+        InAppLogBridge.shared.info(tag: "PiP/iOS", message: "didStopPictureInPicture isBackground=\(isBackground)")
         NotificationCenter.default.post(name: playerPictureInPictureDidStopNotification, object: nil)
         if isBackground { owner?.beginBackgroundGracePeriod() }
         if isParked {

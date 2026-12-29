@@ -538,6 +538,13 @@ struct SettingsView: View {
                         }
                         .buttonStyle(.plain)
                         cardDivider
+                        NavigationLink {
+                            ActivityLogsSettingsView()
+                        } label: {
+                            navRow(icon: "doc.text.magnifyingglass", color: .orange, title: "Activity Logs", detail: "PiP / Audio / MPV")
+                        }
+                        .buttonStyle(.plain)
+                        cardDivider
                         pickerRow(icon: "arrow.triangle.2.circlepath.circle.fill", color: .purple, title: "Update Channel", selection: $store.updateChannelRaw) {
                             ForEach(["Stable", "Beta", "Nightly"], id: \.self) { ch in
                                 Text(ch).tag(ch)
@@ -1496,5 +1503,169 @@ struct DownloadsAndNetworkSettingsView: View {
         .scrollContentBackground(.hidden)
         .background(AuraBackgroundView(theme: store.theme, enabled: store.dynamicBackgroundEnabled, customImageURL: store.customBackgroundImageURL, amoled: store.amoledEnabled))
         .navigationTitle("Downloads & RPC")
+    }
+}
+
+
+// MARK: - Activity Logs Viewer
+
+struct ActivityLogsSettingsView: View {
+    @EnvironmentObject private var store: NuvioXOStore
+    @State private var entries: [InAppLogEntry] = InAppLogBridge.shared.snapshot()
+    @State private var selectedFilter: LogFilter = .all
+    @State private var copiedFeedback = false
+
+    enum LogFilter: String, CaseIterable, Identifiable {
+        case all = "All"
+        case pip = "PiP"
+        case audio = "Audio"
+        case mpv = "MPV"
+        case issues = "Warn/Err"
+        var id: String { rawValue }
+    }
+
+    private var filteredEntries: [InAppLogEntry] {
+        let reversed = entries.reversed()
+        switch selectedFilter {
+        case .all:
+            return Array(reversed)
+        case .pip:
+            return reversed.filter { $0.tag.localizedCaseInsensitiveContains("PiP") || $0.message.localizedCaseInsensitiveContains("pip") || $0.tag.localizedCaseInsensitiveContains("BG") }
+        case .audio:
+            return reversed.filter { $0.tag.localizedCaseInsensitiveContains("Audio") || $0.message.localizedCaseInsensitiveContains("audio") || $0.message.localizedCaseInsensitiveContains("session") }
+        case .mpv:
+            return reversed.filter { $0.tag.localizedCaseInsensitiveContains("MPV") }
+        case .issues:
+            return reversed.filter { $0.level == "WARN" || $0.level == "ERROR" || $0.level == "FATAL" }
+        }
+    }
+
+    private var exportedText: String {
+        let items = filteredEntries.reversed()
+        return items.map(\.formattedLine).joined(separator: "\n")
+    }
+
+    var body: some View {
+        VStack(spacing: 10) {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    ForEach(LogFilter.allCases) { filter in
+                        Button {
+                            selectedFilter = filter
+                        } label: {
+                            Text(filter.rawValue)
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(selectedFilter == filter ? Color.black : .white.opacity(0.85))
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 6)
+                                .background(
+                                    selectedFilter == filter ? store.theme.accent : Color.white.opacity(0.12),
+                                    in: Capsule()
+                                )
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(.horizontal, 16)
+            }
+            .padding(.top, 8)
+
+            HStack(spacing: 10) {
+                Button {
+                    UIPasteboard.general.string = exportedText
+                    copiedFeedback = true
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+                        copiedFeedback = false
+                    }
+                } label: {
+                    Label(copiedFeedback ? "Copied" : "Copy", systemImage: copiedFeedback ? "checkmark" : "doc.on.doc")
+                        .font(.caption.weight(.semibold))
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(store.theme.accent)
+                .disabled(filteredEntries.isEmpty)
+
+                if !filteredEntries.isEmpty {
+                    ShareLink(item: exportedText) {
+                        Label("Share", systemImage: "square.and.arrow.up")
+                            .font(.caption.weight(.semibold))
+                    }
+                    .buttonStyle(.bordered)
+                    .tint(.white)
+                }
+
+                Spacer()
+
+                Button {
+                    entries = InAppLogBridge.shared.snapshot()
+                } label: {
+                    Image(systemName: "arrow.clockwise")
+                        .font(.caption.weight(.semibold))
+                }
+                .buttonStyle(.bordered)
+                .tint(.white)
+
+                Button(role: .destructive) {
+                    InAppLogBridge.shared.clear()
+                    entries = []
+                } label: {
+                    Text("Clear")
+                        .font(.caption.weight(.semibold))
+                }
+                .buttonStyle(.bordered)
+                .disabled(entries.isEmpty)
+            }
+            .padding(.horizontal, 16)
+
+            if filteredEntries.isEmpty {
+                Spacer()
+                Text("No logs captured yet. Play a video or test PiP/background mode, then come back here.")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal, 32)
+                Spacer()
+            } else {
+                List(filteredEntries) { entry in
+                    VStack(alignment: .leading, spacing: 3) {
+                        HStack(spacing: 6) {
+                            Text(entry.level)
+                                .font(.caption2.weight(.bold).monospaced())
+                                .foregroundStyle(levelColor(entry.level))
+                            Text(entry.tag)
+                                .font(.caption2.weight(.semibold).monospaced())
+                                .foregroundStyle(.white.opacity(0.7))
+                            Spacer()
+                            Text(InAppLogBridge.timestampString(entry.timestamp))
+                                .font(.caption2.monospacedDigit())
+                                .foregroundStyle(.secondary)
+                        }
+                        Text(entry.message)
+                            .font(.caption2.monospaced())
+                            .foregroundStyle(.white.opacity(0.92))
+                            .textSelection(.enabled)
+                    }
+                    .listRowBackground(Color.white.opacity(0.05))
+                }
+                .listStyle(.plain)
+                .scrollContentBackground(.hidden)
+            }
+        }
+        .background(AuraBackgroundView(theme: store.theme, enabled: store.dynamicBackgroundEnabled, customImageURL: store.customBackgroundImageURL, amoled: store.amoledEnabled))
+        .navigationTitle("Activity Logs")
+        .onAppear {
+            entries = InAppLogBridge.shared.snapshot()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: InAppLogBridge.didUpdateNotification).receive(on: DispatchQueue.main)) { _ in
+            entries = InAppLogBridge.shared.snapshot()
+        }
+    }
+
+    private func levelColor(_ level: String) -> Color {
+        switch level {
+        case "ERROR", "FATAL": return .red
+        case "WARN": return .orange
+        default: return .green
+        }
     }
 }

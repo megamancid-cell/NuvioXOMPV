@@ -411,7 +411,6 @@ final class PlayerController: ObservableObject {
                 bitrateText = String(format: "%.1f Mbps", mbps)
             }
             updateActiveSubtitleCue(at: currentSeconds)
-            updateNowPlayingInfo()
             return
         }
         guard let avPlayer = player, let item = avPlayer.currentItem else { return }
@@ -685,11 +684,14 @@ final class PlayerController: ObservableObject {
     func configureNowPlaying(title: String, subtitle: String?, artworkURL: URL?) {
         self.nowPlayingTitle = title
         self.nowPlayingSubtitle = subtitle ?? ""
-        mpvController?.updateNowPlayingMetadata(
-            title: title,
-            subtitle: subtitle,
-            artworkUrl: artworkURL?.absoluteString
-        )
+        if let mpv = mpvController {
+            mpv.updateNowPlayingMetadata(
+                title: title,
+                subtitle: subtitle,
+                artworkUrl: artworkURL?.absoluteString
+            )
+            return
+        }
         setupRemoteCommandsIfNeeded()
         updateNowPlayingInfo()
         guard let artworkURL else { return }
@@ -2220,6 +2222,7 @@ struct PlayerView: View {
                         .foregroundStyle(controller.isPiPActive ? store.theme.accent : .white)
                         .frame(width: 38, height: 38)
                 }
+                .id("topBarStart")
 
                 Button {
                     UIImpactFeedbackGenerator(style: .light).impactOccurred()
@@ -2274,6 +2277,7 @@ struct PlayerView: View {
                         .foregroundStyle(.white)
                         .frame(width: 38, height: 38)
                 }
+                .id("topBarEnd")
         }
     }
 
@@ -2281,13 +2285,38 @@ struct PlayerView: View {
         HStack(spacing: 10) {
             Spacer(minLength: 0)
 
-            ViewThatFits(in: .horizontal) {
-                topBarIcons
-                ScrollView(.horizontal, showsIndicators: false) {
-                    topBarIcons
+            ScrollViewReader { proxy in
+                HStack(spacing: 2) {
+                    Button {
+                        withAnimation(.easeInOut(duration: 0.2)) {
+                            proxy.scrollTo("topBarStart", anchor: .leading)
+                        }
+                    } label: {
+                        Image(systemName: "chevron.left")
+                            .font(.system(size: 11, weight: .bold))
+                            .foregroundStyle(.white.opacity(0.65))
+                            .frame(width: 18, height: 38)
+                    }
+                    .buttonStyle(.plain)
+
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        topBarIcons
+                    }
+
+                    Button {
+                        withAnimation(.easeInOut(duration: 0.2)) {
+                            proxy.scrollTo("topBarEnd", anchor: .trailing)
+                        }
+                    } label: {
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 11, weight: .bold))
+                            .foregroundStyle(.white.opacity(0.65))
+                            .frame(width: 18, height: 38)
+                    }
+                    .buttonStyle(.plain)
                 }
             }
-            .padding(.horizontal, 8)
+            .padding(.horizontal, 6)
             .padding(.vertical, 4)
             .xoLiquidGlass(enabled: store.playerGlassControls, style: store.glassStyle, cornerRadius: 99, tint: store.adaptivePlayerGlass ? controller.adaptiveGlassTint : nil)
             .fixedSize(horizontal: false, vertical: true)
@@ -2352,6 +2381,9 @@ struct PlayerView: View {
 
     private var bottomBarIcons: some View {
         HStack(spacing: 4) {
+                    Color.clear
+                        .frame(width: 1, height: 1)
+                        .id("bottomBarStart")
 
                     if session.meta == nil && store.liveChannels.count > 1 {
                         Button {
@@ -2448,16 +2480,9 @@ struct PlayerView: View {
                         }
                     }
 
-                    Button {
-                        withAnimation(.spring(response: 0.26, dampingFraction: 0.85)) {
-                            activePanel = activePanel == .audio ? .none : .audio
-                        }
-                    } label: {
-                        Image(systemName: "chevron.right")
-                            .font(.system(size: 14, weight: .bold))
-                            .foregroundStyle(activePanel == .audio ? store.theme.accent : .white.opacity(0.85))
-                            .frame(width: 32, height: 38)
-                    }
+                    Color.clear
+                        .frame(width: 1, height: 1)
+                        .id("bottomBarEnd")
                     }
     }
 
@@ -2562,13 +2587,39 @@ struct PlayerView: View {
             .frame(height: 22)
 
             HStack(spacing: 10) {
-                ViewThatFits(in: .horizontal) {
-                    bottomBarIcons
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        bottomBarIcons
+                ScrollViewReader { proxy in
+                    HStack(spacing: 2) {
+                        Button {
+                            withAnimation(.easeInOut(duration: 0.2)) {
+                                proxy.scrollTo("bottomBarStart", anchor: .leading)
+                            }
+                        } label: {
+                            Image(systemName: "chevron.left")
+                                .font(.system(size: 11, weight: .bold))
+                                .foregroundStyle(.white.opacity(0.65))
+                                .frame(width: 18, height: 38)
+                        }
+                        .buttonStyle(.plain)
+
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            bottomBarIcons
+                        }
+
+                        Button {
+                            withAnimation(.spring(response: 0.26, dampingFraction: 0.85)) {
+                                proxy.scrollTo("bottomBarEnd", anchor: .trailing)
+                                activePanel = activePanel == .audio ? .none : .audio
+                            }
+                        } label: {
+                            Image(systemName: "chevron.right")
+                                .font(.system(size: 14, weight: .bold))
+                                .foregroundStyle(activePanel == .audio ? store.theme.accent : .white.opacity(0.85))
+                                .frame(width: 24, height: 38)
+                        }
+                        .buttonStyle(.plain)
                     }
                 }
-                .padding(.horizontal, 8)
+                .padding(.horizontal, 6)
                 .padding(.vertical, 4)
                 .xoLiquidGlass(enabled: store.playerGlassControls, style: store.glassStyle, cornerRadius: 99, tint: store.adaptivePlayerGlass ? controller.adaptiveGlassTint : nil)
                 .fixedSize(horizontal: false, vertical: true)
@@ -3587,6 +3638,8 @@ struct PlayerView: View {
     }
 
     private func configureAudioSession() {
+        // When MPV is active, PlayerAudioSessionController owns the .longFormVideo session.
+        guard controller.mpvController == nil else { return }
         try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback, options: [.allowAirPlay, .allowBluetooth])
         try? AVAudioSession.sharedInstance().setActive(true)
     }
