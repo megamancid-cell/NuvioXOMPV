@@ -90,6 +90,11 @@ struct RootTabView: View {
                 if !visitedTabs.contains(newTab) {
                     visitedTabs.insert(newTab)
                 }
+                if newTab == .home {
+                    NotificationCenter.default.post(name: Notification.Name("xo.homeTabBecameActive"), object: nil)
+                } else {
+                    NotificationCenter.default.post(name: Notification.Name("xo.pauseAllTrailers"), object: nil)
+                }
                 if store.isTabBarCollapsed {
                     withAnimation(.spring(response: 0.34, dampingFraction: 0.82)) {
                         store.isTabBarCollapsed = false
@@ -114,7 +119,8 @@ struct RootTabView: View {
                     .transition(.move(edge: .bottom).combined(with: .opacity))
                 }
             }
-            .padding(.bottom, 6)
+            .padding(.bottom, store.tabBarModeRaw == "Docked" ? 0 : 16)
+            .ignoresSafeArea(.container, edges: .bottom)
             .animation(.spring(response: 0.36, dampingFraction: 0.86), value: store.activeDetailCount)
         }
         .fullScreenCover(isPresented: $store.isPlayerPresented) {
@@ -357,104 +363,161 @@ private struct FloatingLiquidNavBar: View {
         return min(max(Int((relX / usable) * CGFloat(tabs.count)), 0), tabs.count - 1)
     }
 
+    @ViewBuilder
+    private var liquidGlassLensBody: some View {
+#if compiler(>=6.2)
+        if #available(iOS 26.0, *) {
+            Capsule(style: .continuous)
+                .fill(Color.clear)
+                .glassEffect(.regular.interactive(), in: Capsule(style: .continuous))
+        } else {
+            opticalLiquidGlassLens
+        }
+#else
+        opticalLiquidGlassLens
+#endif
+    }
+
+    private var opticalLiquidGlassLens: some View {
+        Capsule(style: .continuous)
+            .fill(Color.white.opacity(isDraggingExpanded ? 0.08 : 0.12))
+            .background(
+                Capsule(style: .continuous)
+                    .fill(.ultraThinMaterial)
+                    .opacity(isDraggingExpanded ? 0.26 : 0.14)
+            )
+            // Top & bottom curved specular refraction highlights
+            .overlay(
+                Capsule(style: .continuous)
+                    .fill(
+                        LinearGradient(
+                            colors: [
+                                Color.white.opacity(isDraggingExpanded ? 0.42 : 0.12),
+                                Color.white.opacity(0.02),
+                                Color.white.opacity(isDraggingExpanded ? 0.18 : 0.04)
+                            ],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        )
+                    )
+            )
+            // Subtle prismatic chromatic edge rim (matches real iOS 26 Liquid Glass bubble)
+            .overlay(
+                Capsule(style: .continuous)
+                    .strokeBorder(
+                        LinearGradient(
+                            colors: isDraggingExpanded
+                                ? [
+                                    Color(red: 0.56, green: 0.90, blue: 1.0).opacity(0.88),
+                                    Color.white.opacity(0.95),
+                                    Color(red: 1.0, green: 0.62, blue: 0.88).opacity(0.68),
+                                    Color.white.opacity(0.42),
+                                    Color(red: 0.62, green: 0.88, blue: 1.0).opacity(0.82)
+                                ]
+                                : [
+                                    Color.white.opacity(0.32),
+                                    Color.white.opacity(0.08),
+                                    Color.white.opacity(0.18)
+                                ],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        ),
+                        lineWidth: isDraggingExpanded ? 1.65 : 0.8
+                    )
+            )
+            // Crisp inner top highlight lip
+            .overlay(
+                Capsule(style: .continuous)
+                    .inset(by: 1.2)
+                    .strokeBorder(
+                        LinearGradient(
+                            colors: [
+                                Color.white.opacity(isDraggingExpanded ? 0.58 : 0.10),
+                                Color.clear,
+                                Color.white.opacity(isDraggingExpanded ? 0.24 : 0.0)
+                            ],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        ),
+                        lineWidth: 0.8
+                    )
+            )
+            .clipShape(Capsule(style: .continuous))
+    }
+
     private var expandedBar: some View {
         let selectedIdx = tabs.firstIndex(of: selectedTab) ?? 0
         let activeIdx = isDraggingExpanded ? (hoveredIdx ?? selectedIdx) : selectedIdx
         let usableWidth = max(expandedWidth - 16, 200)
         let slotWidth = usableWidth / CGFloat(tabs.count)
-        let pillWidth = isDraggingExpanded ? (slotWidth + 16) : max(slotWidth - 2, 40)
-        let pillHeight: CGFloat = isDraggingExpanded ? 54 : 46
+        let pillWidth = isDraggingExpanded ? (slotWidth + 22) : max(slotWidth - 2, 40)
+        let pillHeight: CGFloat = isDraggingExpanded ? 74 : 48
 
-        let speedFactor = isDraggingExpanded ? min(abs(dragVelocityX) / 1400.0, 1.0) : 0.0
-        let lensScaleX: CGFloat = isDraggingExpanded ? (1.18 + speedFactor * 0.16) : 1.0
-        let lensScaleY: CGFloat = isDraggingExpanded ? (1.20 - speedFactor * 0.08) : 1.0
+        let speedFactor = isDraggingExpanded ? min(abs(dragVelocityX) / 1300.0, 1.0) : 0.0
+        let lensScaleX: CGFloat = isDraggingExpanded ? (1.06 + speedFactor * 0.14) : 1.0
+        let lensScaleY: CGFloat = isDraggingExpanded ? (1.06 - speedFactor * 0.07) : 1.0
 
         let pillOffsetX: CGFloat = {
             if isDraggingExpanded, let dx = dragLocationX {
-                let minX: CGFloat = -2
-                let maxX = max(minX, expandedWidth - pillWidth + 2)
+                let minX: CGFloat = -6
+                let maxX = max(minX, expandedWidth - pillWidth + 6)
                 return min(max(dx - pillWidth * 0.5, minX), maxX)
             }
             return 8 + CGFloat(selectedIdx) * slotWidth + (slotWidth - pillWidth) * 0.5
         }()
 
         return ZStack(alignment: .leading) {
-            // Liquid Glass Magnifying Dragger Lens (flows smoothly with velocity stretch)
-            Capsule(style: .continuous)
-                .fill(isDraggingExpanded ? AnyShapeStyle(.ultraThinMaterial) : AnyShapeStyle(Color.white.opacity(0.12)))
-                .overlay(
-                    Capsule(style: .continuous)
-                        .fill(
-                            LinearGradient(
-                                colors: [
-                                    Color.white.opacity(isDraggingExpanded ? 0.34 : 0.04),
-                                    Color.white.opacity(isDraggingExpanded ? 0.06 : 0.0),
-                                    store.theme.accent.opacity(isDraggingExpanded ? 0.22 : 0.0)
-                                ],
-                                startPoint: .top,
-                                endPoint: .bottom
-                            )
-                        )
-                )
-                .overlay(
-                    Capsule(style: .continuous)
-                        .strokeBorder(
-                            LinearGradient(
-                                colors: [
-                                    .white.opacity(isDraggingExpanded ? 0.96 : 0.16),
-                                    .white.opacity(isDraggingExpanded ? 0.18 : 0.04),
-                                    .white.opacity(isDraggingExpanded ? 0.58 : 0.08)
-                                ],
-                                startPoint: .topLeading,
-                                endPoint: .bottomTrailing
-                            ),
-                            lineWidth: isDraggingExpanded ? 1.4 : 0.75
-                        )
-                )
-                .frame(width: pillWidth, height: pillHeight)
-                .scaleEffect(x: lensScaleX, y: lensScaleY, anchor: .center)
-                .shadow(color: isDraggingExpanded ? .black.opacity(0.35) : .clear, radius: 14, y: 6)
-                .shadow(color: isDraggingExpanded ? store.theme.accent.opacity(0.34) : .clear, radius: 16, y: 2)
-                .offset(x: pillOffsetX)
-                .animation(
-                    isDraggingExpanded
-                        ? .interactiveSpring(response: 0.22, dampingFraction: 0.68, blendDuration: 0.1)
-                        : .spring(response: 0.34, dampingFraction: 0.72),
-                    value: pillOffsetX
-                )
-                .animation(.spring(response: 0.26, dampingFraction: 0.68), value: isDraggingExpanded)
-                .animation(.interactiveSpring(response: 0.18, dampingFraction: 0.72), value: speedFactor)
-                .allowsHitTesting(false)
+            // Track capsule sits behind so the optical lens can visibly overflow above & below
+            RoundedRectangle(cornerRadius: isDocked ? 0 : 30, style: .continuous)
+                .fill(Color.clear)
+                .xoLiquidGlass(enabled: store.glassUIEnabled, style: store.glassStyle, cornerRadius: isDocked ? 0 : 30)
+                .shadow(color: .black.opacity(0.45), radius: 16, y: 6)
 
-            // Tab Slots with continuous loupe magnification as the glass lens passes over them
+            // Tab Slots with continuous optical loupe magnification
             HStack(spacing: 0) {
                 ForEach(Array(tabs.enumerated()), id: \.element.id) { idx, tab in
                     let isSelected = idx == activeIdx
                     let slotCenterX = 8 + (CGFloat(idx) + 0.5) * slotWidth
                     let proximity: CGFloat = {
-                        guard isDraggingExpanded, let dx = dragLocationX else { return isSelected ? 0.2 : 0 }
-                        return max(0, 1.0 - abs(slotCenterX - dx) / max(slotWidth, 1))
+                        guard isDraggingExpanded, let dx = dragLocationX else { return isSelected ? 0.25 : 0 }
+                        return max(0, 1.0 - abs(slotCenterX - dx) / max(slotWidth * 0.95, 1))
                     }()
-                    let itemScale: CGFloat = isDraggingExpanded ? (1.0 + proximity * 0.24) : 1.0
+                    let itemScale: CGFloat = isDraggingExpanded ? (1.0 + proximity * 0.28) : 1.0
 
-                    VStack(spacing: 3) {
+                    VStack(spacing: 2.5) {
                         Image(systemName: tab.systemImage)
-                            .font(.system(size: isDraggingExpanded && proximity > 0.45 ? 17.5 : 15, weight: isSelected ? .bold : .medium))
+                            .font(.system(size: isDraggingExpanded && proximity > 0.45 ? 19 : 15.5, weight: isSelected ? .bold : .medium))
                         Text(tab.rawValue)
                             .font(.system(size: 9.5, weight: isSelected ? .bold : .medium))
                             .lineLimit(1)
                     }
-                    .foregroundStyle(isSelected ? store.theme.accent : .white.opacity(isDraggingExpanded ? (0.62 + Double(proximity) * 0.38) : 0.68))
+                    .foregroundStyle(isSelected ? store.theme.accent : .white.opacity(isDraggingExpanded ? (0.58 + Double(proximity) * 0.42) : 0.72))
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 8)
                     .scaleEffect(itemScale)
-                    .animation(.interactiveSpring(response: 0.20, dampingFraction: 0.70), value: itemScale)
                     .contentShape(Rectangle())
                 }
             }
             .padding(.horizontal, 8)
             .padding(.vertical, 5)
+
+            // True overflowing Liquid Glass optical magnifier lens
+            liquidGlassLensBody
+                .frame(width: pillWidth, height: pillHeight)
+                .scaleEffect(x: lensScaleX, y: lensScaleY, anchor: .center)
+                .shadow(color: isDraggingExpanded ? .black.opacity(0.42) : .clear, radius: 18, y: 8)
+                .shadow(color: isDraggingExpanded ? Color.white.opacity(0.14) : .clear, radius: 10, y: -1)
+                .offset(x: pillOffsetX)
+                .transaction { tx in
+                    if isDraggingExpanded {
+                        tx.animation = nil
+                    }
+                }
+                .animation(.spring(response: 0.30, dampingFraction: 0.78), value: isDraggingExpanded)
+                .animation(.spring(response: 0.32, dampingFraction: 0.80), value: selectedIdx)
+                .allowsHitTesting(false)
         }
+        .frame(height: 58)
         .contentShape(Rectangle())
         .background(
             GeometryReader { geo in
@@ -463,8 +526,6 @@ private struct FloatingLiquidNavBar: View {
                     .onChange(of: geo.size.width) { _, w in expandedWidth = w }
             }
         )
-        .xoLiquidGlass(enabled: store.glassUIEnabled, style: store.glassStyle, cornerRadius: isDocked ? 0 : 28)
-        .shadow(color: .black.opacity(0.45), radius: 16, y: 6)
         .gesture(
             DragGesture(minimumDistance: 0, coordinateSpace: .local)
                 .onChanged { value in
@@ -479,7 +540,8 @@ private struct FloatingLiquidNavBar: View {
                             }
                         }
                         dragLocationX = value.location.x
-                        dragVelocityX = value.velocity.width
+                        let clampedVel = min(max(value.velocity.width, -1600), 1600)
+                        dragVelocityX = dragVelocityX * 0.78 + clampedVel * 0.22
                         if hoveredIdx != idx {
                             withAnimation(.interactiveSpring(response: 0.20, dampingFraction: 0.70)) {
                                 hoveredIdx = idx

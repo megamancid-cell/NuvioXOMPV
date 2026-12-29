@@ -178,6 +178,21 @@ struct HomeView: View {
             heroTrailerTask?.cancel()
             activeHeroYouTubeKey = nil
         }
+        .onReceive(NotificationCenter.default.publisher(for: Notification.Name("xo.pauseAllTrailers"))) { _ in
+            heroTrailerTask?.cancel()
+            activeHeroYouTubeKey = nil
+        }
+        .onReceive(NotificationCenter.default.publisher(for: Notification.Name("xo.homeTabBecameActive"))) { _ in
+            scheduleHeroTrailer()
+        }
+        .onChange(of: store.isPlayerPresented) { _, presented in
+            if presented {
+                heroTrailerTask?.cancel()
+                activeHeroYouTubeKey = nil
+            } else {
+                scheduleHeroTrailer()
+            }
+        }
     }
 
     private func prefetchHeroColors() {

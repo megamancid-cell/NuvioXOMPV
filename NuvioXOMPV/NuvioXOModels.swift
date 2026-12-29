@@ -228,7 +228,22 @@ struct CollectionCard: Identifiable, Hashable {
         (77816, "Kung Fu Panda", "Dragon Warrior", "Po the panda rises from noodle-shop dreamer to master of kung fu in the Valley of Peace.", 0xF97316),
         (1575, "Rocky", "Italian Stallion", "Underdog boxer Rocky Balboa steps into the ring for pride, love, and redemption.", 0xDC2626),
         (2602, "Scream", "Woodsboro Slasher", "Ghostface terrorizes a new generation in Wes Craven's self-aware slasher series.", 0x991B1B),
-        (656, "Saw", "Jigsaw Games", "Elaborate moral tests and twisted traps orchestrated by the Jigsaw killer.", 0xB91C1C)
+        (656, "Saw", "Jigsaw Games", "Elaborate moral tests and twisted traps orchestrated by the Jigsaw killer.", 0xB91C1C),
+        (230, "The Godfather", "Corleone Saga", "Francis Ford Coppola's landmark crime trilogy following the rise and tragic power of the Corleone family.", 0xA16207),
+        (573436, "Spider-Verse", "Animated Multiverse", "Miles Morales leaps across dazzling, hand-crafted dimensions alongside Spider-People from every universe.", 0xEC4899),
+        (448150, "Deadpool", "Merc with a Mouth", "Fourth-wall-breaking antihero Wade Wilson delivers irreverent humor and relentless R-rated action.", 0xDC2626),
+        (422837, "Blade Runner", "Neo-Noir Sci-Fi", "Atmospheric visions of future Los Angeles exploring memory, identity, and what it means to be human.", 0x06B6D4),
+        (528, "The Terminator", "Judgment Day Saga", "Cyborgs and resistance fighters battle across timelines for the fate of humanity against Skynet.", 0x64748B),
+        (8945, "Mad Max", "Wasteland Anthology", "George Miller's kinetic post-apocalyptic saga of high-speed survival across the scorched Outback.", 0xEA580C),
+        (121938, "The Hobbit", "Unexpected Journey", "Bilbo Baggins joins thirteen dwarves to reclaim the Lonely Mountain from the dragon Smaug.", 0x059669),
+        (31562, "Bourne", "Treadstone Trilogy", "An amnesiac assassin uncovers his lethal past while evading covert intelligence agencies worldwide.", 0x3B82F6),
+        (304, "Ocean's", "Las Vegas Heists", "Danny Ocean and his stylish crew pull off audacious, razor-sharp casino and art heists.", 0xF59E0B),
+        (313086, "The Conjuring", "Warren Case Files", "Paranormal investigators Ed and Lorraine Warren confront chilling hauntings inspired by real cases.", 0x7C3AED),
+        (173710, "Planet of the Apes", "Caesar's Saga", "Caesar leads intelligent apes through rebellion, war, and the dawn of a new civilization.", 0x65A30D),
+        (535313, "MonsterVerse", "Titans & Kaiju", "Godzilla, Kong, and ancient Titans collide in colossal battles for dominance over Earth.", 0x0EA5E9),
+        (468222, "The Incredibles", "Parr Family", "Pixar's superhero family balances suburban life with saving the world from supervillains.", 0xEF4444),
+        (89137, "How to Train Your Dragon", "Berk Trilogy", "Hiccup and Toothless forge an unlikely bond that transforms a Viking village forever.", 0x14B8A6),
+        (86055, "Men in Black", "MIB Files", "Secret agents police hidden extraterrestrial life on Earth with slick suits and neuralyzers.", 0x475569)
     ]
 }
 

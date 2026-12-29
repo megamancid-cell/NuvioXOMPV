@@ -2197,7 +2197,8 @@ struct PlayerView: View {
                     Spacer()
                     floatingPopoverCard
                         .padding(.trailing, 18)
-                        .padding(.bottom, 92)
+                        .padding(.top, 64)
+                        .padding(.bottom, 84)
                 }
                 .transition(.opacity.combined(with: .scale(scale: 0.96, anchor: .bottomTrailing)))
             }
@@ -2206,11 +2207,8 @@ struct PlayerView: View {
 
     // MARK: - Top Bar & Center Controls
 
-    private var topBar: some View {
-        HStack(spacing: 10) {
-            Spacer(minLength: 0)
-
-            HStack(spacing: 4) {
+    private var topBarIcons: some View {
+        HStack(spacing: 4) {
                 Button {
                     UIImpactFeedbackGenerator(style: .light).impactOccurred()
                     if let toggle = controller.requestPiPToggle {
@@ -2276,11 +2274,23 @@ struct PlayerView: View {
                         .foregroundStyle(.white)
                         .frame(width: 38, height: 38)
                 }
+        }
+    }
+
+    private var topBar: some View {
+        HStack(spacing: 10) {
+            Spacer(minLength: 0)
+
+            ViewThatFits(in: .horizontal) {
+                topBarIcons
+                ScrollView(.horizontal, showsIndicators: false) {
+                    topBarIcons
                 }
+            }
             .padding(.horizontal, 8)
             .padding(.vertical, 4)
             .xoLiquidGlass(enabled: store.playerGlassControls, style: store.glassStyle, cornerRadius: 99, tint: store.adaptivePlayerGlass ? controller.adaptiveGlassTint : nil)
-            .fixedSize()
+            .fixedSize(horizontal: false, vertical: true)
 
             Button {
                 saveProgress()
@@ -2340,108 +2350,9 @@ struct PlayerView: View {
 
     // MARK: - Bottom Controls Block
 
-    private var bottomControlsBlock: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            VStack(alignment: .leading, spacing: 2) {
-                HStack(spacing: 8) {
-                    Text(session.meta?.name ?? session.title)
-                        .font(.title3.weight(.bold))
-                        .foregroundStyle(.white)
-                        .lineLimit(1)
+    private var bottomBarIcons: some View {
+        HStack(spacing: 4) {
 
-                    if session.meta == nil && !store.liveChannels.isEmpty {
-                        Text("LIVE")
-                            .font(.caption2.weight(.heavy))
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 2)
-                            .background(Color.red, in: Capsule())
-                    }
-                }
-
-                if let sub = session.subtitle, !sub.isEmpty {
-                    Text(sub)
-                        .font(.subheadline.weight(.medium))
-                        .foregroundStyle(.white.opacity(0.84))
-                        .lineLimit(1)
-                }
-
-                HStack(spacing: 6) {
-                    ForEach(session.qualityBadges.prefix(5), id: \.self) { badge in
-                        Text(badge)
-                            .font(.caption2.weight(.bold))
-                            .foregroundStyle(.white.opacity(0.94))
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 3)
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                    .strokeBorder(Color.white.opacity(0.45), lineWidth: 1)
-                            )
-                    }
-                    Spacer(minLength: 8)
-                    if store.showEndTime, let endText = formattedEndTime() {
-                        Text("Ends at \(endText)")
-                            .font(.caption.weight(.medium).monospacedDigit())
-                            .foregroundStyle(.white.opacity(0.78))
-                    }
-                }
-                .padding(.top, 2)
-            }
-
-            if isScrubbing && store.seekBarThumbnails {
-                VStack(spacing: 4) {
-                    Group {
-                        if let img = controller.scrubPreviewImage {
-                            Image(uiImage: img)
-                                .resizable()
-                                .scaledToFill()
-                        } else {
-                            ZStack {
-                                store.theme.gradient
-                                Image(systemName: "film")
-                                    .foregroundStyle(.white.opacity(0.85))
-                            }
-                        }
-                    }
-                    .frame(width: 118, height: 66)
-                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 8, style: .continuous)
-                            .strokeBorder(Color.white.opacity(0.35), lineWidth: 1)
-                    )
-
-                    Text(formatTime(scrubSeconds))
-                        .font(.caption.weight(.bold).monospacedDigit())
-                        .foregroundStyle(.white)
-                }
-                .padding(6)
-                .background(Color.black.opacity(0.78), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-            }
-
-            CustomScrubBar(
-                value: isScrubbing ? scrubSeconds : controller.currentSeconds,
-                buffered: controller.bufferedSeconds,
-                total: max(controller.durationSeconds, 1),
-                accent: store.theme.accent,
-                showHandle: store.showScrubberHandle,
-                onScrubChanged: { newVal in
-                    isScrubbing = true
-                    scrubSeconds = newVal
-                    if store.seekBarThumbnails {
-                        controller.requestScrubPreview(at: newVal)
-                    }
-                },
-                onScrubEnded: { newVal in
-                    isScrubbing = false
-                    controller.clearScrubPreview()
-                    controller.seek(to: newVal)
-                    scheduleAutoHide()
-                }
-            )
-            .frame(height: 22)
-
-            HStack(spacing: 10) {
-                HStack(spacing: 4) {
                     if session.meta == nil && store.liveChannels.count > 1 {
                         Button {
                             store.switchLiveChannel(offset: -1)
@@ -2548,10 +2459,119 @@ struct PlayerView: View {
                             .frame(width: 32, height: 38)
                     }
                     }
+    }
+
+    private var bottomControlsBlock: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 8) {
+                    Text(session.meta?.name ?? session.title)
+                        .font(.title3.weight(.bold))
+                        .foregroundStyle(.white)
+                        .lineLimit(1)
+
+                    if session.meta == nil && !store.liveChannels.isEmpty {
+                        Text("LIVE")
+                            .font(.caption2.weight(.heavy))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(Color.red, in: Capsule())
+                    }
+                }
+
+                if let sub = session.subtitle, !sub.isEmpty {
+                    Text(sub)
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(.white.opacity(0.84))
+                        .lineLimit(1)
+                }
+
+                HStack(spacing: 6) {
+                    ForEach(session.qualityBadges.prefix(5), id: \.self) { badge in
+                        Text(badge)
+                            .font(.caption2.weight(.bold))
+                            .foregroundStyle(.white.opacity(0.94))
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 3)
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                    .strokeBorder(Color.white.opacity(0.45), lineWidth: 1)
+                            )
+                    }
+                    Spacer(minLength: 8)
+                    if store.showEndTime, let endText = formattedEndTime() {
+                        Text("Ends at \(endText)")
+                            .font(.caption.weight(.medium).monospacedDigit())
+                            .foregroundStyle(.white.opacity(0.78))
+                    }
+                }
+                .padding(.top, 2)
+            }
+
+            if isScrubbing && store.seekBarThumbnails {
+                VStack(spacing: 4) {
+                    Group {
+                        if let img = controller.scrubPreviewImage {
+                            Image(uiImage: img)
+                                .resizable()
+                                .scaledToFill()
+                        } else {
+                            ZStack {
+                                store.theme.gradient
+                                Image(systemName: "film")
+                                    .foregroundStyle(.white.opacity(0.85))
+                            }
+                        }
+                    }
+                    .frame(width: 118, height: 66)
+                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .strokeBorder(Color.white.opacity(0.35), lineWidth: 1)
+                    )
+
+                    Text(formatTime(scrubSeconds))
+                        .font(.caption.weight(.bold).monospacedDigit())
+                        .foregroundStyle(.white)
+                }
+                .padding(6)
+                .background(Color.black.opacity(0.78), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            }
+
+            CustomScrubBar(
+                value: isScrubbing ? scrubSeconds : controller.currentSeconds,
+                buffered: controller.bufferedSeconds,
+                total: max(controller.durationSeconds, 1),
+                accent: store.theme.accent,
+                showHandle: store.showScrubberHandle,
+                onScrubChanged: { newVal in
+                    isScrubbing = true
+                    scrubSeconds = newVal
+                    if store.seekBarThumbnails {
+                        controller.requestScrubPreview(at: newVal)
+                    }
+                },
+                onScrubEnded: { newVal in
+                    isScrubbing = false
+                    controller.clearScrubPreview()
+                    controller.seek(to: newVal)
+                    scheduleAutoHide()
+                }
+            )
+            .frame(height: 22)
+
+            HStack(spacing: 10) {
+                ViewThatFits(in: .horizontal) {
+                    bottomBarIcons
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        bottomBarIcons
+                    }
+                }
                 .padding(.horizontal, 8)
                 .padding(.vertical, 4)
                 .xoLiquidGlass(enabled: store.playerGlassControls, style: store.glassStyle, cornerRadius: 99, tint: store.adaptivePlayerGlass ? controller.adaptiveGlassTint : nil)
-                .fixedSize()
+                .fixedSize(horizontal: false, vertical: true)
 
                 Spacer(minLength: 10)
 
@@ -3279,30 +3299,35 @@ struct PlayerView: View {
                 .foregroundStyle(.white.opacity(0.55))
                 .padding(.bottom, 4)
 
-            ForEach(controller.availableAudioTracks, id: \.self) { track in
-                popoverRow(
-                    title: track,
-                    subtitle: store.nightMode == .off ? "Standard" : "Night Mode \(store.nightMode.rawValue)",
-                    isSelected: selectedAudioTrack == track
-                ) {
-                    selectedAudioTrack = track
-                    controller.selectEmbeddedOption(characteristic: .audible, displayName: track)
-                    store.saveTrackPreference(for: session.meta, audioTrack: track)
-                    activePanel = .none
+            ScrollView(showsIndicators: false) {
+                VStack(alignment: .leading, spacing: 4) {
+                    ForEach(controller.availableAudioTracks, id: \.self) { track in
+                        popoverRow(
+                            title: track,
+                            subtitle: store.nightMode == .off ? "Standard" : "Night Mode \(store.nightMode.rawValue)",
+                            isSelected: selectedAudioTrack == track
+                        ) {
+                            selectedAudioTrack = track
+                            controller.selectEmbeddedOption(characteristic: .audible, displayName: track)
+                            store.saveTrackPreference(for: session.meta, audioTrack: track)
+                            activePanel = .none
+                        }
+                    }
+
+                    Divider().overlay(Color.white.opacity(0.12)).padding(.vertical, 4)
+
+                    Text("NIGHT MODE")
+                        .font(.caption2.weight(.bold))
+                        .foregroundStyle(.white.opacity(0.55))
+
+                    ForEach(NightModeLevel.allCases) { level in
+                        popoverRow(title: level.rawValue, isSelected: store.nightMode == level) {
+                            store.nightMode = level
+                        }
+                    }
                 }
             }
-
-            Divider().overlay(Color.white.opacity(0.12)).padding(.vertical, 4)
-
-            Text("NIGHT MODE")
-                .font(.caption2.weight(.bold))
-                .foregroundStyle(.white.opacity(0.55))
-
-            ForEach(NightModeLevel.allCases) { level in
-                popoverRow(title: level.rawValue, isSelected: store.nightMode == level) {
-                    store.nightMode = level
-                }
-            }
+            .frame(maxHeight: 220)
         }
     }
 

@@ -960,4 +960,142 @@ actor MetadataProviderService {
         }
     }
 
+
+    // MARK: - Search Discovery Helpers
+
+    private func mapTMDBSearchResults(_ results: [TMDBFindResponse.Item], fallbackType: String) -> [MetaPreview] {
+        results.compactMap { entry in
+            guard entry.posterPath != nil else { return nil }
+            let resolvedType: String = {
+                if entry.firstAirDate != nil && entry.releaseDate == nil {
+                    return "series"
+                }
+                if entry.releaseDate != nil {
+                    return "movie"
+                }
+                return fallbackType == "tv" ? "series" : "movie"
+            }()
+            let title = entry.title ?? entry.name ?? "Untitled"
+            let year = (entry.releaseDate ?? entry.firstAirDate)?.components(separatedBy: "-").first
+            let poster = entry.posterPath.map { "https://image.tmdb.org/t/p/w500\($0)" }
+            let backdrop = entry.backdropPath.map { "https://image.tmdb.org/t/p/w1280\($0)" }
+            let rating = (entry.voteAverage ?? 0) > 0 ? String(format: "%.1f", entry.voteAverage ?? 0) : nil
+            return MetaPreview(
+                id: "tmdb:\(entry.id)",
+                type: resolvedType,
+                name: title,
+                poster: poster,
+                background: backdrop,
+                description: entry.overview,
+                releaseInfo: year,
+                imdbRating: rating
+            )
+        }
+    }
+
+    func fetchTrendingToday(credential: String, language: String = "en-US") async -> [MetaPreview] {
+        let items = [URLQueryItem(name: "language", value: language)]
+        guard let req = buildTMDBRequest(path: "/trending/all/day", queryItems: items, rawCredential: credential),
+              let (data, resp) = try? await URLSession.shared.data(for: req),
+              (resp as? HTTPURLResponse)?.statusCode == 200,
+              let decoded = try? JSONDecoder().decode(TMDBSearchResponse.self, from: data) else {
+            return []
+        }
+        return mapTMDBSearchResults(decoded.results ?? [], fallbackType: "movie")
+    }
+
+    func fetchNewThisWeek(credential: String, language: String = "en-US") async -> [MetaPreview] {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "yyyy-MM-dd"
+        let today = Date()
+        let monthAgo = Calendar.current.date(byAdding: .day, value: -35, to: today) ?? today
+        let movieItems = [
+            URLQueryItem(name: "sort_by", value: "primary_release_date.desc"),
+            URLQueryItem(name: "primary_release_date.gte", value: formatter.string(from: monthAgo)),
+            URLQueryItem(name: "primary_release_date.lte", value: formatter.string(from: today)),
+            URLQueryItem(name: "vote_count.gte", value: "5"),
+            URLQueryItem(name: "language", value: language),
+            URLQueryItem(name: "page", value: "1")
+        ]
+        guard let req = buildTMDBRequest(path: "/discover/movie", queryItems: movieItems, rawCredential: credential),
+              let (data, resp) = try? await URLSession.shared.data(for: req),
+              (resp as? HTTPURLResponse)?.statusCode == 200,
+              let decoded = try? JSONDecoder().decode(TMDBSearchResponse.self, from: data) else {
+            return []
+        }
+        return mapTMDBSearchResults(decoded.results ?? [], fallbackType: "movie")
+    }
+
+    func fetchDiscoverCatalog(
+        mediaType: String = "movie",
+        genreIds: [Int] = [],
+        providerId: Int? = nil,
+        yearRange: (Int, Int)? = nil,
+        maxRuntime: Int? = nil,
+        minVoteAverage: Double? = nil,
+        sortBy: String = "popularity.desc",
+        credential: String,
+        language: String = "en-US"
+    ) async -> [MetaPreview] {
+        let pathType = mediaType == "series" || mediaType == "tv" ? "tv" : "movie"
+        var items: [URLQueryItem] = [
+            URLQueryItem(name: "sort_by", value: sortBy),
+            URLQueryItem(name: "language", value: language),
+            URLQueryItem(name: "vote_count.gte", value: "40"),
+            URLQueryItem(name: "page", value: "1")
+        ]
+        if !genreIds.isEmpty {
+            items.append(URLQueryItem(name: "with_genres", value: genreIds.map(String.init).joined(separator: ",")))
+        }
+        if let providerId {
+            items.append(URLQueryItem(name: "with_watch_providers", value: String(providerId)))
+            items.append(URLQueryItem(name: "watch_region", value: "US"))
+        }
+        if let (startYear, endYear) = yearRange {
+            let dateKey = pathType == "tv" ? "first_air_date" : "primary_release_date"
+            items.append(URLQueryItem(name: "\(dateKey).gte", value: "\(startYear)-01-01"))
+            items.append(URLQueryItem(name: "\(dateKey).lte", value: "\(endYear)-12-31"))
+        }
+        if let maxRuntime, pathType == "movie" {
+            items.append(URLQueryItem(name: "with_runtime.lte", value: String(maxRuntime)))
+        }
+        if let minVoteAverage {
+            items.append(URLQueryItem(name: "vote_average.gte", value: String(format: "%.1f", minVoteAverage)))
+        }
+        guard let req = buildTMDBRequest(path: "/discover/\(pathType)", queryItems: items, rawCredential: credential),
+              let (data, resp) = try? await URLSession.shared.data(for: req),
+              (resp as? HTTPURLResponse)?.statusCode == 200,
+              let decoded = try? JSONDecoder().decode(TMDBSearchResponse.self, from: data) else {
+            return []
+        }
+        return mapTMDBSearchResults(decoded.results ?? [], fallbackType: pathType)
+    }
+
+    func fetchRecommendations(for item: MetaPreview, credential: String, language: String = "en-US") async -> [MetaPreview] {
+        let tmdbType = item.type == "series" ? "tv" : "movie"
+        var resolvedId: Int? = nil
+        if item.id.hasPrefix("tmdb:") {
+            resolvedId = Int(item.id.replacingOccurrences(of: "tmdb:", with: ""))
+        } else if item.id.hasPrefix("tt") {
+            let base = item.id.split(separator: ":").first.map(String.init) ?? item.id
+            if let found = await fetchTMDBByIMDb(imdbId: base, credential: credential) {
+                resolvedId = (tmdbType == "tv" ? found.tvResults?.first?.id : found.movieResults?.first?.id)
+                    ?? found.movieResults?.first?.id
+                    ?? found.tvResults?.first?.id
+            }
+        }
+        guard let tmdbId = resolvedId else { return [] }
+        let items = [
+            URLQueryItem(name: "language", value: language),
+            URLQueryItem(name: "page", value: "1")
+        ]
+        guard let req = buildTMDBRequest(path: "/\(tmdbType)/\(tmdbId)/recommendations", queryItems: items, rawCredential: credential),
+              let (data, resp) = try? await URLSession.shared.data(for: req),
+              (resp as? HTTPURLResponse)?.statusCode == 200,
+              let decoded = try? JSONDecoder().decode(TMDBSearchResponse.self, from: data) else {
+            return []
+        }
+        return mapTMDBSearchResults(decoded.results ?? [], fallbackType: tmdbType)
+    }
 }

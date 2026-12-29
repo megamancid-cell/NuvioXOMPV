@@ -92,14 +92,28 @@ final class PlayerPictureInPictureController: NSObject,
     var isPictureInPictureActive: Bool { controller?.isPictureInPictureActive == true }
 
     func start() {
-        guard let controller, !controller.isPictureInPictureActive else { return }
+        guard let controller, !controller.isPictureInPictureActive, !isStarting else { return }
         updatePlaybackState()
-        guard controller.isPictureInPicturePossible else { return }
         metalLayer?.nuvioPiPConsumesVideo = true
         stopRequested = false
         shouldReturnToInline = false
         parksOnStart = true
-        controller.startPictureInPicture()
+        if controller.isPictureInPicturePossible {
+            controller.startPictureInPicture()
+            return
+        }
+        // Give AVPictureInPictureController a brief beat after priming/invalidating playback state.
+        controller.invalidatePlaybackState()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
+            guard let self, let controller = self.controller,
+                  !controller.isPictureInPictureActive, !self.isStarting else { return }
+            self.updatePlaybackState()
+            if controller.isPictureInPicturePossible {
+                controller.startPictureInPicture()
+            } else {
+                self.metalLayer?.nuvioPiPConsumesVideo = self.isBackground
+            }
+        }
     }
 
     func stop() {
@@ -384,7 +398,7 @@ final class PlayerPictureInPictureController: NSObject,
         shouldReturnToInline = false
         parksOnStart = false
         metalLayer?.nuvioPiPConsumesVideo = isBackground
-        if isBackground { owner?.pausePlayback() }
+        if isBackground { owner?.beginBackgroundGracePeriod() }
     }
 
     func pictureInPictureControllerWillStopPictureInPicture(_ pictureInPictureController: AVPictureInPictureController) {
@@ -409,7 +423,7 @@ final class PlayerPictureInPictureController: NSObject,
         shouldReturnToInline = false
         metalLayer?.nuvioPiPConsumesVideo = isBackground
         NotificationCenter.default.post(name: playerPictureInPictureDidStopNotification, object: nil)
-        if isBackground { owner?.pauseBackgroundPlayback() }
+        if isBackground { owner?.beginBackgroundGracePeriod() }
         if isParked {
             DispatchQueue.main.async {
                 MainActor.assumeIsolated { PlayerPictureInPictureParking.shared.closeParked() }

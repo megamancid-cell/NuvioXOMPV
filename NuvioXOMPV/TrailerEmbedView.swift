@@ -69,8 +69,18 @@ private struct YouTubeIFrameWebView: UIViewRepresentable {
 
     static func dismantleUIView(_ uiView: WKWebView, coordinator: Coordinator) {
         coordinator.cancelRevealTimer()
-        uiView.configuration.userContentController.removeScriptMessageHandler(forName: "ytState")
+        let stopJS = """
+        var f = document.getElementById('ytframe');
+        if (f && f.contentWindow) {
+            f.contentWindow.postMessage(JSON.stringify({event:'command',func:'mute',args:[]}), '*');
+            f.contentWindow.postMessage(JSON.stringify({event:'command',func:'stopVideo',args:[]}), '*');
+            f.src = 'about:blank';
+        }
+        """
+        uiView.evaluateJavaScript(stopJS, completionHandler: nil)
         uiView.stopLoading()
+        uiView.loadHTMLString("", baseURL: nil)
+        uiView.configuration.userContentController.removeScriptMessageHandler(forName: "ytState")
     }
 
     private func loadVideo(in webView: WKWebView, context: Context) {

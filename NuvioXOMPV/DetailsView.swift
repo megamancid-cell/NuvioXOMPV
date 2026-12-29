@@ -36,7 +36,11 @@ struct DetailsView: View {
     }
 
     private var resolvedLogoURL: URL? {
-        if let logo = details?.logo ?? store.heroEnrichments[preview.stableKey]?.logoURL ?? preview.logo, !logo.isEmpty {
+        if let logo = details?.logo ?? store.heroEnrichments[preview.stableKey]?.logoURL, !logo.isEmpty {
+            return URL(string: logo)
+        }
+        guard !isLoading else { return nil }
+        if let logo = preview.logo, !logo.isEmpty {
             return URL(string: logo)
         }
         if preview.id.hasPrefix("tt") {
@@ -272,18 +276,7 @@ struct DetailsView: View {
 
             ZStack(alignment: .bottom) {
                 ZStack {
-                    if let fallbackURL = basePreviewArtworkURL {
-                        SmartHeroImageView(
-                            url: fallbackURL,
-                            width: geo.size.width,
-                            height: stretchedHeight,
-                            isPortraitHero: true
-                        ) {
-                            Rectangle().fill(store.theme.elevated)
-                        }
-                    } else {
-                        Rectangle().fill(store.theme.elevated)
-                    }
+                    Rectangle().fill(store.theme.elevated)
 
                     if let portraitURL = heroTextlessPosterURL {
                         SmartHeroImageView(
@@ -292,17 +285,27 @@ struct DetailsView: View {
                             height: stretchedHeight,
                             isPortraitHero: true
                         ) {
-                            Color.clear
+                            Rectangle().fill(store.theme.elevated)
                         }
                         .transition(.opacity)
-                    } else if let bgURL = heroArtworkURL, bgURL != basePreviewArtworkURL {
+                    } else if let bgURL = heroArtworkURL, !isLoading || details != nil {
                         SmartHeroImageView(
                             url: bgURL,
                             width: geo.size.width,
                             height: stretchedHeight,
                             isPortraitHero: false
                         ) {
-                            Color.clear
+                            Rectangle().fill(store.theme.elevated)
+                        }
+                        .transition(.opacity)
+                    } else if !isLoading, let fallbackURL = basePreviewArtworkURL {
+                        SmartHeroImageView(
+                            url: fallbackURL,
+                            width: geo.size.width,
+                            height: stretchedHeight,
+                            isPortraitHero: true
+                        ) {
+                            Rectangle().fill(store.theme.elevated)
                         }
                         .transition(.opacity)
                     }

@@ -387,6 +387,7 @@ final class MPVPlayerViewController: UIViewController {
     var isPlayerLoading: Bool = true
     var isPlayerPlaying: Bool = false
     var isPlayerEnded: Bool = false
+    private var didReachEOF: Bool = false
     var durationMs: Int64 = 0
     var positionMs: Int64 = 0
     var networkSpeedBytesPerSecond: Int64 = -1
@@ -909,6 +910,9 @@ final class MPVPlayerViewController: UIViewController {
             guard let self, self.mpvGeneration == coreGeneration, self.mpv != nil else { return }
             self.hwdecBeforeBackground = self.getString("hwdec-current")
         }
+        if isPlayerPlaying {
+            activateAudioSessionForPlayback()
+        }
         if pictureInPictureController?.enteredBackground() == true { return }
         beginBackgroundGracePeriod()
     }
@@ -917,11 +921,15 @@ final class MPVPlayerViewController: UIViewController {
 
     func beginBackgroundGracePeriod() {
         cancelBackgroundGracePeriod()
-        // Disable video decoding in background to prevent iOS GPU termination while keeping audio playing.
-        setStringProperty("vid", "no")
         if isPlayerPlaying {
             activateAudioSessionForPlayback()
         }
+        // Never disable video while PiP is starting or active.
+        if pictureInPictureController?.keepsPlaybackAlive == true {
+            return
+        }
+        // Disable video decoding in background to prevent iOS GPU termination while keeping audio playing.
+        setStringProperty("vid", "no")
     }
 
     private func cancelBackgroundGracePeriod() {
@@ -954,6 +962,9 @@ final class MPVPlayerViewController: UIViewController {
 
     @objc private func didBecomeActive() {
         layoutPlayerSurfaces()
+        if pictureInPictureController?.isPictureInPictureActive != true {
+            restoreBackgroundVideo()
+        }
         resumeRenderingAfterDeviceLossIfPossible(reason: "did-become-active")
         restoreHardwareDecodingIfLost()
     }
@@ -1120,6 +1131,7 @@ final class MPVPlayerViewController: UIViewController {
         )
         isPlayerLoading = true
         isPlayerEnded = false
+        didReachEOF = false
         playbackStateGeneration &+= 1
         invalidateMediaInfoCache()
         isFileLoaded = false
@@ -2286,8 +2298,8 @@ final class MPVPlayerViewController: UIViewController {
 
         return PlaybackStateSnapshot(
             isLoading: (idle && !paused && !eofReached) || seeking || bufferingCache,
-            isPlaying: !paused && !idle && !eofReached,
-            isEnded: eofReached,
+            isPlaying: !paused && !idle && !eofReached && !didReachEOF,
+            isEnded: eofReached || didReachEOF,
             durationMs: Int64(duration * 1000),
             positionMs: Int64(max(position, 0) * 1000),
             bufferedMs: Int64(max(position + cached, 0) * 1000),
@@ -2747,6 +2759,7 @@ final class MPVPlayerViewController: UIViewController {
                         } else if endFile.reason == MPV_END_FILE_REASON_EOF {
                             DispatchQueue.main.async { [weak self] in
                                 guard let self else { return }
+                                self.didReachEOF = true
                                 self.isPlayerEnded = true
                                 self.isPlayerPlaying = false
                                 self.updateState()
