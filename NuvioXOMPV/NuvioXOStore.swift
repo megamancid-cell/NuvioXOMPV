@@ -1119,7 +1119,7 @@ final class NuvioXOStore: ObservableObject {
                         catalogId: catalog.id,
                         extraPath: extraPath
                     ), !metas.isEmpty else { return nil }
-                    let relevant = filterRelevant(metas)
+                    let relevant = await filterRelevant(metas)
                     guard !relevant.isEmpty else { return nil }
                     return HomeCatalogSection(
                         id: "genre::\(genre.id)::\(addon.id)::\(catalog.type)::\(catalog.id)",
