@@ -1230,13 +1230,19 @@ struct GenreDetailView: View {
     private let columns = [GridItem(.adaptive(minimum: 104), spacing: 12)]
 
     private var headerBackdropURL: URL? {
+        // Wait for verified genre sections so we never flash an unrelated poster while loading.
+        guard !isLoading else { return nil }
         for sec in sections {
-            if let bg = sec.items.first(where: { $0.background != nil })?.background, let u = URL(string: bg) {
+            if let bg = sec.items.first(where: { ($0.background ?? "").hasPrefix("http") })?.background,
+               let u = URL(string: bg) {
                 return u
             }
         }
-        if let firstPoster = genre.posterURLs.first, let u = URL(string: firstPoster) {
-            return u
+        for sec in sections {
+            if let poster = sec.items.first(where: { ($0.poster ?? "").hasPrefix("http") })?.poster,
+               let u = URL(string: poster) {
+                return u
+            }
         }
         return nil
     }
@@ -1326,8 +1332,11 @@ struct GenreDetailView: View {
         .toolbarBackground(.hidden, for: .navigationBar)
         .task {
             isLoading = true
-            sections = await store.fetchCatalogs(for: genre)
-            isLoading = false
+            let loaded = await store.fetchCatalogs(for: genre)
+            withAnimation(.easeInOut(duration: 0.30)) {
+                sections = loaded
+                isLoading = false
+            }
         }
     }
 
@@ -1348,10 +1357,13 @@ struct GenreDetailView: View {
                     )
                     if let url = headerBackdropURL {
                         CachedAsyncImage(url: url) { img in
-                            img.resizable().scaledToFill()
+                            img.resizable()
+                                .scaledToFill()
+                                .transition(.opacity)
                         } placeholder: {
                             Color.clear
                         }
+                        .id(url.absoluteString)
                     }
                 }
                 .frame(width: geo.size.width, height: stretchedHeight, alignment: .center)

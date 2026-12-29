@@ -1,4 +1,5 @@
 import AVKit
+import AVFoundation
 import CoreMedia
 
 let playerSceneDidActivateNotification = Notification.Name("NuvioPlayerSceneDidActivate")
@@ -12,6 +13,7 @@ final class PlayerPictureInPictureController: NSObject,
     private weak var owner: MPVPlayerViewController?
     private weak var metalLayer: MetalLayer?
     private var controller: AVPictureInPictureController?
+    private var pipPossibleObservation: NSKeyValueObservation?
     private var sceneActivationObserver: NSObjectProtocol?
     private let frameQueue: DispatchQueue
     private let prepareFrameRenderer: () -> Bool
@@ -93,7 +95,7 @@ final class PlayerPictureInPictureController: NSObject,
 
     func start() {
         guard let controller, !controller.isPictureInPictureActive, !isStarting else { return }
-        InAppLogBridge.shared.info(tag: "PiP/iOS", message: "start() possible=\(controller.isPictureInPicturePossible) receivedFrame=\(receivedFrame) isPlaying=\(owner?.isPlayerPlaying == true) dv=\(convertsDolbyVision)")
+        InAppLogBridge.shared.info(tag: "PiP/iOS", message: "start() possible=\(controller.isPictureInPicturePossible) receivedFrame=\(receivedFrame) isPlaying=\(owner?.isPlayerPlaying == true) dv=\(convertsDolbyVision) \(diagnosticSummary())")
         updatePlaybackState()
         metalLayer?.nuvioPiPConsumesVideo = true
         stopRequested = false
@@ -161,6 +163,10 @@ final class PlayerPictureInPictureController: NSObject,
             sampleBufferDisplayLayer: displayLayer, playbackDelegate: self))
         controller?.delegate = self
         controller?.canStartPictureInPictureAutomaticallyFromInline = true
+        pipPossibleObservation = controller?.observe(\.isPictureInPicturePossible, options: [.initial, .new]) { [weak self] _, change in
+            guard let self else { return }
+            InAppLogBridge.shared.info(tag: "PiP/iOS", message: "isPictureInPicturePossible=\(change.newValue == true) \(self.diagnosticSummary())")
+        }
         sceneActivationObserver = NotificationCenter.default.addObserver(
             forName: playerSceneDidActivateNotification, object: nil, queue: .main
         ) { [weak self] _ in
@@ -170,9 +176,35 @@ final class PlayerPictureInPictureController: NSObject,
     }
 
     deinit {
+        pipPossibleObservation?.invalidate()
         if let sceneActivationObserver {
             NotificationCenter.default.removeObserver(sceneActivationObserver)
         }
+    }
+
+    private func diagnosticSummary() -> String {
+        let modes = (Bundle.main.infoDictionary?["UIBackgroundModes"] as? [String]) ?? []
+        let statusStr: String
+        let errStr: String
+        if #available(iOS 17.0, *) {
+            let r = displayLayer.sampleBufferRenderer
+            switch r.status {
+            case .unknown: statusStr = "unknown"
+            case .rendering: statusStr = "rendering"
+            case .failed: statusStr = "failed"
+            @unknown default: statusStr = "other"
+            }
+            errStr = r.error?.localizedDescription ?? "none"
+        } else {
+            statusStr = "\(displayLayer.status.rawValue)"
+            errStr = displayLayer.error?.localizedDescription ?? "none"
+        }
+        let hasWin = owner?.viewIfLoaded?.window != nil
+        let hasSuper = displayLayer.superlayer != nil
+        let f = displayLayer.frame
+        let cat = AVAudioSession.sharedInstance().category.rawValue
+        let pol = AVAudioSession.sharedInstance().routeSharingPolicy == .longFormVideo ? "longFormVideo" : "default"
+        return "bgModes=\(modes) status=\(statusStr) err=\(errStr) win=\(hasWin) super=\(hasSuper) frame=\(Int(f.width))x\(Int(f.height)) cat=\(cat) pol=\(pol)"
     }
 
     func submit(_ buffer: CVPixelBuffer, pts: Double, isPictureInPictureFrame: Bool, doviMetadata: Data?) {
@@ -357,6 +389,8 @@ final class PlayerPictureInPictureController: NSObject,
         acceptingFrames = false
         pendingFrame = nil
         frameLock.unlock()
+        pipPossibleObservation?.invalidate()
+        pipPossibleObservation = nil
         controller?.delegate = nil
         controller?.stopPictureInPicture()
         controller = nil

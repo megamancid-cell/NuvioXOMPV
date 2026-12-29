@@ -1016,9 +1016,6 @@ final class MPVPlayerViewController: UIViewController {
                 if self.pictureInPictureController?.keepsPlaybackAlive == true {
                     return
                 }
-                if self.isPlayerPlaying && !self.isEmbeddedPreviewMode {
-                    self.activateAudioSessionForPlayback()
-                }
                 InAppLogBridge.shared.info(tag: "BG/iOS", message: "Grace period ended: setting vid=no for background audio")
                 self.setStringProperty("vid", "no")
             }

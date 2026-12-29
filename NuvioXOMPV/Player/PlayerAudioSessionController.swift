@@ -5,6 +5,8 @@ import CallKit
 final class PlayerAudioSessionController: NSObject, CXCallObserverDelegate {
     private let callObserver = CXCallObserver()
     private var isActive = false
+    private var sessionActivated = false
+    private var loggedBgModes = false
     private var interruptionObserver: NSObjectProtocol?
     var onConfigurationChanged: (() -> Void)?
     var onRouteChanged: ((_ lostHeadphones: Bool) -> Void)?
@@ -19,10 +21,17 @@ final class PlayerAudioSessionController: NSObject, CXCallObserverDelegate {
                 object: AVAudioSession.sharedInstance(), queue: .main
             ) { [weak self] notification in
                 guard let self, self.isActive,
-                      let value = notification.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
-                      AVAudioSession.InterruptionType(rawValue: value) == .ended else { return }
-                // Restore the session, but leave the player's play/pause decision unchanged.
-                self.configure()
+                      let value = notification.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt else { return }
+                let type = AVAudioSession.InterruptionType(rawValue: value)
+                if type == .began {
+                    self.sessionActivated = false
+                    InAppLogBridge.shared.warn(tag: "Audio/iOS", message: "Audio session interrupted (began)")
+                } else if type == .ended {
+                    self.sessionActivated = false
+                    InAppLogBridge.shared.info(tag: "Audio/iOS", message: "Audio session interruption ended; reactivating")
+                    // Restore the session, but leave the player's play/pause decision unchanged.
+                    self.configure(force: true)
+                }
             }
         }
         observeRoute()
@@ -49,6 +58,7 @@ final class PlayerAudioSessionController: NSObject, CXCallObserverDelegate {
 
     func deactivate() {
         isActive = false
+        sessionActivated = false
         if let routeObserver {
             NotificationCenter.default.removeObserver(routeObserver)
             self.routeObserver = nil
@@ -75,22 +85,34 @@ final class PlayerAudioSessionController: NSObject, CXCallObserverDelegate {
         configure(hasCall: hasCall)
     }
 
-    private func configure(hasCall: Bool? = nil) {
+    private func configure(hasCall: Bool? = nil, force: Bool = false) {
         let session = AVAudioSession.sharedInstance()
         let mixing = hasCall ?? callObserver.calls.contains { !$0.hasEnded }
         let options: AVAudioSession.CategoryOptions = mixing ? [.mixWithOthers] : []
         // Declare video so iOS does not present playback as music; long-form policies cannot mix.
         let policy: AVAudioSession.RouteSharingPolicy = mixing ? .default : .longFormVideo
+        let needsCategory = session.category != .playback || session.mode != .moviePlayback ||
+            session.categoryOptions != options || session.routeSharingPolicy != policy
+        guard force || needsCategory || !sessionActivated else { return }
+
+        if !loggedBgModes {
+            loggedBgModes = true
+            let modes = (Bundle.main.infoDictionary?["UIBackgroundModes"] as? [String]) ?? []
+            InAppLogBridge.shared.info(tag: "Audio/iOS", message: "Runtime UIBackgroundModes=\(modes) bundleID=\(Bundle.main.bundleIdentifier ?? "nil")")
+        }
+
         do {
-            if session.category != .playback || session.mode != .moviePlayback ||
-                session.categoryOptions != options || session.routeSharingPolicy != policy {
+            if needsCategory {
                 try session.setCategory(.playback, mode: .moviePlayback, policy: policy, options: options)
             }
             try session.setActive(true)
+            sessionActivated = true
             InAppLogBridge.shared.info(tag: "Audio/iOS", message: "Session active policy=\(policy == .longFormVideo ? "longFormVideo" : "default") mixing=\(mixing)")
             onConfigurationChanged?()
         } catch {
-            InAppLogBridge.shared.error(tag: "Audio/iOS", message: "Failed to activate audio session (mixing=\(mixing)): \(error.localizedDescription)")
+            let nsErr = error as NSError
+            sessionActivated = false
+            InAppLogBridge.shared.error(tag: "Audio/iOS", message: "Failed to activate audio session (code=\(nsErr.code), mixing=\(mixing)): \(error.localizedDescription)")
             print("[NowPlaying] Failed to activate audio session (call mixing: \(mixing)): \(error)")
         }
     }

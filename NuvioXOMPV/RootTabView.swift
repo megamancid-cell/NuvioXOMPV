@@ -119,7 +119,7 @@ struct RootTabView: View {
                     .transition(.move(edge: .bottom).combined(with: .opacity))
                 }
             }
-            .padding(.bottom, store.tabBarModeRaw == "Docked" ? 0 : 16)
+            .padding(.bottom, store.tabBarModeRaw == "Docked" ? 0 : 28)
             .ignoresSafeArea(.container, edges: .bottom)
             .animation(.spring(response: 0.36, dampingFraction: 0.86), value: store.activeDetailCount)
         }
@@ -450,12 +450,12 @@ private struct FloatingLiquidNavBar: View {
         let activeIdx = isDraggingExpanded ? (hoveredIdx ?? selectedIdx) : selectedIdx
         let usableWidth = max(expandedWidth - 16, 200)
         let slotWidth = usableWidth / CGFloat(tabs.count)
-        let pillWidth = isDraggingExpanded ? (slotWidth + 22) : max(slotWidth - 2, 40)
-        let pillHeight: CGFloat = isDraggingExpanded ? 74 : 48
+        let pillWidth = isDraggingExpanded ? (slotWidth + 18) : max(slotWidth - 2, 40)
+        let pillHeight: CGFloat = isDraggingExpanded ? 68 : 48
 
-        let speedFactor = isDraggingExpanded ? min(abs(dragVelocityX) / 1300.0, 1.0) : 0.0
-        let lensScaleX: CGFloat = isDraggingExpanded ? (1.06 + speedFactor * 0.14) : 1.0
-        let lensScaleY: CGFloat = isDraggingExpanded ? (1.06 - speedFactor * 0.07) : 1.0
+        let speedFactor = isDraggingExpanded ? min(abs(dragVelocityX) / 1500.0, 1.0) : 0.0
+        let lensScaleX: CGFloat = isDraggingExpanded ? (1.04 + speedFactor * 0.10) : 1.0
+        let lensScaleY: CGFloat = isDraggingExpanded ? (1.04 - speedFactor * 0.05) : 1.0
 
         let pillOffsetX: CGFloat = {
             if isDraggingExpanded, let dx = dragLocationX {
@@ -480,9 +480,9 @@ private struct FloatingLiquidNavBar: View {
                     let slotCenterX = 8 + (CGFloat(idx) + 0.5) * slotWidth
                     let proximity: CGFloat = {
                         guard isDraggingExpanded, let dx = dragLocationX else { return isSelected ? 0.25 : 0 }
-                        return max(0, 1.0 - abs(slotCenterX - dx) / max(slotWidth * 0.95, 1))
+                        return max(0, 1.0 - abs(slotCenterX - dx) / max(slotWidth * 1.15, 1))
                     }()
-                    let itemScale: CGFloat = isDraggingExpanded ? (1.0 + proximity * 0.28) : 1.0
+                    let itemScale: CGFloat = isDraggingExpanded ? (1.0 + proximity * 0.20) : 1.0
 
                     VStack(spacing: 2.5) {
                         Image(systemName: tab.systemImage)
@@ -508,12 +508,8 @@ private struct FloatingLiquidNavBar: View {
                 .shadow(color: isDraggingExpanded ? .black.opacity(0.42) : .clear, radius: 18, y: 8)
                 .shadow(color: isDraggingExpanded ? Color.white.opacity(0.14) : .clear, radius: 10, y: -1)
                 .offset(x: pillOffsetX)
-                .transaction { tx in
-                    if isDraggingExpanded {
-                        tx.animation = nil
-                    }
-                }
-                .animation(.spring(response: 0.30, dampingFraction: 0.78), value: isDraggingExpanded)
+                .animation(.interactiveSpring(response: 0.16, dampingFraction: 0.86), value: dragLocationX)
+                .animation(.spring(response: 0.28, dampingFraction: 0.80), value: isDraggingExpanded)
                 .animation(.spring(response: 0.32, dampingFraction: 0.80), value: selectedIdx)
                 .allowsHitTesting(false)
         }
@@ -533,17 +529,17 @@ private struct FloatingLiquidNavBar: View {
                     let verticalMovement = abs(value.translation.height)
                     let idx = indexForX(value.location.x)
 
-                    if isDraggingExpanded || (horizontalMovement >= 4 && horizontalMovement >= verticalMovement * 0.55) {
+                    if isDraggingExpanded || (horizontalMovement >= 2 && horizontalMovement >= verticalMovement * 0.45) {
                         if !isDraggingExpanded {
-                            withAnimation(.interactiveSpring(response: 0.24, dampingFraction: 0.68)) {
+                            withAnimation(.interactiveSpring(response: 0.22, dampingFraction: 0.76)) {
                                 isDraggingExpanded = true
                             }
                         }
                         dragLocationX = value.location.x
                         let clampedVel = min(max(value.velocity.width, -1600), 1600)
-                        dragVelocityX = dragVelocityX * 0.78 + clampedVel * 0.22
+                        dragVelocityX = dragVelocityX * 0.65 + clampedVel * 0.35
                         if hoveredIdx != idx {
-                            withAnimation(.interactiveSpring(response: 0.20, dampingFraction: 0.70)) {
+                            withAnimation(.interactiveSpring(response: 0.18, dampingFraction: 0.78)) {
                                 hoveredIdx = idx
                             }
                             UISelectionFeedbackGenerator().selectionChanged()

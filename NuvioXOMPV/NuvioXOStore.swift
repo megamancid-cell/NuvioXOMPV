@@ -1018,12 +1018,56 @@ final class NuvioXOStore: ObservableObject {
         let dummyAddon = ManagedAddon(manifestUrl: "https://api.themoviedb.org/3", enabled: true)
         let enabledAddons = addons.filter { $0.enabled && $0.manifest != nil }
 
+        let targetAliases: Set<String> = {
+            let base = genre.name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            var aliases: Set<String> = [base]
+            if base == "sci-fi" || base == "science fiction" {
+                aliases.formUnion(["sci-fi", "science fiction", "sci-fi & fantasy"])
+            } else if base == "action" {
+                aliases.formUnion(["action", "action & adventure"])
+            } else if base == "adventure" {
+                aliases.formUnion(["adventure", "action & adventure"])
+            } else if base == "fantasy" {
+                aliases.formUnion(["fantasy", "sci-fi & fantasy"])
+            } else if base == "horror" {
+                aliases.formUnion(["horror"])
+            } else if base == "comedy" {
+                aliases.formUnion(["comedy"])
+            } else if base == "drama" {
+                aliases.formUnion(["drama"])
+            }
+            return aliases
+        }()
+
+        func isGenreStringMatch(_ raw: String) -> Bool {
+            let opt = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            if targetAliases.contains(opt) { return true }
+            return targetAliases.contains { opt == $0 || opt.hasPrefix($0 + " ") || opt.hasSuffix(" " + $0) }
+        }
+
         func matchesGenreOption(_ option: String) -> Bool {
-            let opt = option.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-            let target = genre.name.lowercased()
-            if opt == target || opt.contains(target) { return true }
-            if target == "sci-fi" && (opt.contains("science fiction") || opt.contains("sci-fi")) { return true }
-            return false
+            isGenreStringMatch(option)
+        }
+
+        func filterRelevant(_ items: [MetaPreview]) -> [MetaPreview] {
+            var primaryMatches: [MetaPreview] = []
+            var secondaryMatches: [MetaPreview] = []
+            var unknownGenre: [MetaPreview] = []
+            for item in items {
+                let gList = (item.genres ?? []).map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+                if gList.isEmpty {
+                    unknownGenre.append(item)
+                } else if isGenreStringMatch(gList[0]) {
+                    primaryMatches.append(item)
+                } else if gList.contains(where: { isGenreStringMatch($0) }) {
+                    secondaryMatches.append(item)
+                }
+            }
+            let verified = primaryMatches + secondaryMatches
+            if verified.count >= 6 {
+                return verified
+            }
+            return verified + unknownGenre
         }
 
         var addonMatches: [(ManagedAddon, AddonCatalog, String)] = []
@@ -1075,13 +1119,15 @@ final class NuvioXOStore: ObservableObject {
                         catalogId: catalog.id,
                         extraPath: extraPath
                     ), !metas.isEmpty else { return nil }
+                    let relevant = filterRelevant(metas)
+                    guard !relevant.isEmpty else { return nil }
                     return HomeCatalogSection(
                         id: "genre::\(genre.id)::\(addon.id)::\(catalog.type)::\(catalog.id)",
                         title: "\(genre.name) • \(catalog.displayName) (\(catalog.type.capitalized))",
                         addonName: addon.displayTitle,
                         addon: addon,
                         catalog: catalog,
-                        items: metas,
+                        items: relevant,
                         initialExtraPath: extraPath
                     )
                 }

@@ -107,6 +107,7 @@ final class PlayerController: ObservableObject {
     private var remoteCommandsConfigured: Bool = false
     private var nowPlayingTitle: String = ""
     private var nowPlayingSubtitle: String = ""
+    private var nowPlayingArtworkURL: URL?
     private var nowPlayingArtwork: MPMediaItemArtwork?
 
     func load(
@@ -220,7 +221,7 @@ final class PlayerController: ObservableObject {
             mpv.updateNowPlayingMetadata(
                 title: nowPlayingTitle,
                 subtitle: nowPlayingSubtitle.isEmpty ? nil : nowPlayingSubtitle,
-                artworkUrl: nil
+                artworkUrl: nowPlayingArtworkURL?.absoluteString
             )
         }
         mpv.loadFile(url.absoluteString, audioUrl: nil, requestHeaders: reqHeaders, subtitles: [])
@@ -684,6 +685,7 @@ final class PlayerController: ObservableObject {
     func configureNowPlaying(title: String, subtitle: String?, artworkURL: URL?) {
         self.nowPlayingTitle = title
         self.nowPlayingSubtitle = subtitle ?? ""
+        self.nowPlayingArtworkURL = artworkURL
         if let mpv = mpvController {
             mpv.updateNowPlayingMetadata(
                 title: title,
@@ -1928,7 +1930,66 @@ struct PlayerView: View {
         let targetEpisode = resolvedNextEpisode
         let targetTitle = resolvedNextTitle
         let logoURL = resolvedSessionLogoURL
+        let currentSessionId = session.id
+        InAppLogBridge.shared.info(tag: "PlayNext/iOS", message: "Starting Play Next id=\(nextId) S\(targetSeason ?? 0)E\(targetEpisode ?? 0)")
+
         Task {
+            var launched = false
+            let launchFrom: ([StreamItem]) -> Void = { candidateStreams in
+                guard !launched else { return }
+                let ranked = candidateStreams.sorted { lhs, rhs in
+                    if store.preferCachedStreams && lhs.isCached != rhs.isCached {
+                        return lhs.isCached
+                    }
+                    return lhs.qualityScore > rhs.qualityScore
+                }
+                guard let best = ranked.first(where: { $0.playableURL != nil }),
+                      let url = best.playableURL else { return }
+                launched = true
+                let fallbacks = ranked.compactMap(\.playableURL).filter { $0 != url }
+                let epSub: String? = {
+                    if let ns = targetSeason, let ne = targetEpisode {
+                        if let nt = targetTitle, !nt.isEmpty { return "S\(ns) E\(ne) • \(nt)" }
+                        return "S\(ns) E\(ne)"
+                    }
+                    return targetTitle
+                }()
+                InAppLogBridge.shared.info(tag: "PlayNext/iOS", message: "Launching next episode host=\(url.host ?? "unknown") fallbacks=\(fallbacks.count)")
+                Task { @MainActor in
+                    guard self.session.id == currentSessionId else { return }
+                    self.isLoadingNextEpisode = false
+                    self.controller.stopAndReleasePlayer()
+                    self.store.startPlayback(
+                        title: meta.name,
+                        subtitle: epSub,
+                        episodeTitle: targetTitle,
+                        episodeOverview: nil,
+                        logoURL: logoURL,
+                        url: url,
+                        headers: best.requestHeaders,
+                        fallbackURLs: Array(fallbacks.prefix(5)),
+                        qualityBadges: best.detectedBadges,
+                        meta: meta,
+                        videoId: nextId,
+                        season: targetSeason,
+                        episode: targetEpisode,
+                        resumePosition: 0
+                    )
+                }
+            }
+
+            // Safety timeout so the card never stays stuck on Loading...
+            let timeoutTask = Task {
+                try? await Task.sleep(nanoseconds: 12_000_000_000)
+                await MainActor.run {
+                    if self.isLoadingNextEpisode && self.session.id == currentSessionId {
+                        self.isLoadingNextEpisode = false
+                        self.showTempSubtitlesNotice("Timed out loading next episode")
+                        InAppLogBridge.shared.warn(tag: "PlayNext/iOS", message: "Timed out after 12s for id=\(nextId)")
+                    }
+                }
+            }
+
             var altId: String? = nil
             if meta.id.hasPrefix("tmdb:"),
                let ns = targetSeason, let ne = targetEpisode,
@@ -1942,48 +2003,28 @@ struct PlayerView: View {
                       nextId != "\(meta.id):\(ns):\(ne)" {
                 altId = "\(meta.id):\(ns):\(ne)"
             }
-            let streams = await store.fetchStreams(type: meta.type, id: nextId, alternateId: altId)
-            let ranked = streams.sorted { lhs, rhs in
-                if store.preferCachedStreams && lhs.isCached != rhs.isCached {
-                    return lhs.isCached
+
+            var finalStreams: [StreamItem] = []
+            await store.fetchStreamsProgressive(type: meta.type, id: nextId, alternateId: altId) { batch in
+                finalStreams = batch
+                if !launched, batch.contains(where: { $0.playableURL != nil }) {
+                    timeoutTask.cancel()
+                    launchFrom(batch)
                 }
-                return lhs.qualityScore > rhs.qualityScore
             }
-            guard let best = ranked.first(where: { $0.playableURL != nil }),
-                  let url = best.playableURL else {
+            timeoutTask.cancel()
+
+            if !launched {
+                launchFrom(finalStreams)
+            }
+            if !launched {
                 await MainActor.run {
-                    isLoadingNextEpisode = false
-                    showTempSubtitlesNotice("No streams found for next episode")
+                    if self.session.id == currentSessionId {
+                        self.isLoadingNextEpisode = false
+                        self.showTempSubtitlesNotice("No streams found for next episode")
+                        InAppLogBridge.shared.warn(tag: "PlayNext/iOS", message: "No playable streams found for id=\(nextId) (total=\(finalStreams.count))")
+                    }
                 }
-                return
-            }
-            let fallbacks = ranked.compactMap(\.playableURL).filter { $0 != url }
-            let epSub: String? = {
-                if let ns = targetSeason, let ne = targetEpisode {
-                    if let nt = targetTitle, !nt.isEmpty { return "S\(ns) E\(ne) • \(nt)" }
-                    return "S\(ns) E\(ne)"
-                }
-                return targetTitle
-            }()
-            await MainActor.run {
-                isLoadingNextEpisode = false
-                controller.stopAndReleasePlayer()
-                store.startPlayback(
-                    title: meta.name,
-                    subtitle: epSub,
-                    episodeTitle: targetTitle,
-                    episodeOverview: nil,
-                    logoURL: logoURL,
-                    url: url,
-                    headers: best.requestHeaders,
-                    fallbackURLs: Array(fallbacks.prefix(5)),
-                    qualityBadges: best.detectedBadges,
-                    meta: meta,
-                    videoId: nextId,
-                    season: targetSeason,
-                    episode: targetEpisode,
-                    resumePosition: 0
-                )
             }
         }
     }

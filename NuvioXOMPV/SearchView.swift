@@ -70,6 +70,106 @@ private struct SearchMoodPreset: Identifiable, Equatable {
             maxRuntime: nil,
             minVote: 6.8,
             keywords: ["comedy"]
+        ),
+        SearchMoodPreset(
+            id: "true-story",
+            title: "Based on a True Story",
+            icon: "doc.text.fill",
+            mediaType: "movie",
+            genreIds: [99, 36],
+            maxRuntime: nil,
+            minVote: 7.0,
+            keywords: ["documentary", "history", "biography"]
+        ),
+        SearchMoodPreset(
+            id: "late-night-chills",
+            title: "Late-Night Chills",
+            icon: "moon.haze.fill",
+            mediaType: "movie",
+            genreIds: [27, 9648, 53],
+            maxRuntime: nil,
+            minVote: 6.5,
+            keywords: ["horror", "mystery", "thriller"]
+        ),
+        SearchMoodPreset(
+            id: "hidden-gems",
+            title: "Hidden Gems",
+            icon: "sparkles",
+            mediaType: "movie",
+            genreIds: [],
+            maxRuntime: nil,
+            minVote: 7.5,
+            keywords: ["drama", "indie", "mystery", "thriller"]
+        ),
+        SearchMoodPreset(
+            id: "binge-series",
+            title: "Binge-Worthy Series",
+            icon: "tv.fill",
+            mediaType: "series",
+            genreIds: [18, 80, 10765],
+            maxRuntime: nil,
+            minVote: 7.5,
+            keywords: ["drama", "crime", "sci-fi", "thriller"]
+        ),
+        SearchMoodPreset(
+            id: "comfort-rewatch",
+            title: "Comfort Rewatch",
+            icon: "heart.fill",
+            mediaType: "movie",
+            genreIds: [10751, 16, 35],
+            maxRuntime: nil,
+            minVote: 7.0,
+            keywords: ["family", "animation", "comedy", "adventure"]
+        ),
+        SearchMoodPreset(
+            id: "epic-worlds",
+            title: "Epic Worlds",
+            icon: "globe.americas.fill",
+            mediaType: "movie",
+            genreIds: [14, 12],
+            maxRuntime: nil,
+            minVote: 7.0,
+            keywords: ["fantasy", "adventure", "sci-fi"]
+        ),
+        SearchMoodPreset(
+            id: "heist-crime",
+            title: "Heist & Crime",
+            icon: "lock.open.fill",
+            mediaType: "movie",
+            genreIds: [80, 53],
+            maxRuntime: nil,
+            minVote: 7.0,
+            keywords: ["crime", "thriller", "action"]
+        ),
+        SearchMoodPreset(
+            id: "slow-burn",
+            title: "Slow Burn",
+            icon: "flame.fill",
+            mediaType: "movie",
+            genreIds: [18, 9648],
+            maxRuntime: nil,
+            minVote: 7.2,
+            keywords: ["drama", "mystery"]
+        ),
+        SearchMoodPreset(
+            id: "anime-picks",
+            title: "Anime",
+            icon: "wand.and.stars",
+            mediaType: "series",
+            genreIds: [16],
+            maxRuntime: nil,
+            minVote: 7.2,
+            keywords: ["anime", "animation"]
+        ),
+        SearchMoodPreset(
+            id: "mini-series",
+            title: "Mini-Series",
+            icon: "rectangle.stack.fill",
+            mediaType: "series",
+            genreIds: [18, 9648],
+            maxRuntime: nil,
+            minVote: 7.5,
+            keywords: ["mini", "limited", "drama", "mystery"]
         )
     ]
 }
@@ -81,12 +181,27 @@ private struct SearchEraOption: Identifiable, Equatable {
     let endYear: Int
 
     static let all: [SearchEraOption] = [
+        SearchEraOption(id: "new", label: "New Releases", startYear: 2025, endYear: 2026),
         SearchEraOption(id: "2020s", label: "2020s", startYear: 2020, endYear: 2029),
         SearchEraOption(id: "2010s", label: "2010s", startYear: 2010, endYear: 2019),
         SearchEraOption(id: "2000s", label: "2000s", startYear: 2000, endYear: 2009),
         SearchEraOption(id: "90s", label: "90s", startYear: 1990, endYear: 1999),
         SearchEraOption(id: "80s", label: "80s", startYear: 1980, endYear: 1989)
     ]
+}
+
+private enum SearchQuickPill: String, CaseIterable, Identifiable {
+    case moviesOnly = "Movies Only"
+    case seriesOnly = "Series Only"
+    case newReleases = "New Releases"
+    case under90m = "Under 90m"
+    case under2h = "Under 2h"
+    case epics = "Epics (2h+)"
+    case topRated = "Top Rated (7.5+)"
+    case eliteRated = "8.0+ Only"
+    case unwatched = "Unwatched"
+    case notInLibrary = "Not in Library"
+    var id: String { rawValue }
 }
 
 struct SearchView: View {
@@ -115,6 +230,7 @@ struct SearchView: View {
 
     @State private var selectedProvider: StreamingServiceCard? = nil
     @State private var selectedEra: SearchEraOption? = nil
+    @State private var selectedQuickPills: Set<SearchQuickPill> = []
     @State private var browseResults: [MetaPreview] = []
     @State private var isLoadingBrowse: Bool = false
 
@@ -167,8 +283,49 @@ struct SearchView: View {
         searchHistoryRaw = ""
     }
 
+    private func parseRuntimeMinutes(_ raw: String?) -> Int? {
+        guard let raw, !raw.isEmpty else { return nil }
+        let lower = raw.lowercased()
+        let digits = lower.components(separatedBy: CharacterSet.decimalDigits.inverted).compactMap { Int($0) }
+        guard let first = digits.first else { return nil }
+        if lower.contains("h"), digits.count >= 2 {
+            return first * 60 + digits[1]
+        }
+        return first
+    }
+
+    private func passesQuickPills(_ item: MetaPreview, pills: Set<SearchQuickPill>) -> Bool {
+        if pills.isEmpty { return true }
+        let isMovie = item.type.lowercased() == "movie"
+        let isSeries = item.type.lowercased() == "series" || item.type.lowercased() == "tv"
+        if pills.contains(.moviesOnly) && !isMovie { return false }
+        if pills.contains(.seriesOnly) && !isSeries { return false }
+        if pills.contains(.newReleases) {
+            let yr = Int((item.releaseInfo ?? "").prefix(4)) ?? 0
+            if yr < 2025 { return false }
+        }
+        if pills.contains(.under90m) {
+            if let mins = parseRuntimeMinutes(item.runtime), mins > 90 { return false }
+        }
+        if pills.contains(.under2h) {
+            if let mins = parseRuntimeMinutes(item.runtime), mins > 120 { return false }
+        }
+        if pills.contains(.epics) {
+            if let mins = parseRuntimeMinutes(item.runtime), mins < 120 { return false }
+        }
+        let rating = Double(item.imdbRating ?? "") ?? 0
+        if pills.contains(.topRated) && rating < 7.5 { return false }
+        if pills.contains(.eliteRated) && rating < 8.0 { return false }
+        if pills.contains(.unwatched) && store.isWatched(item) { return false }
+        if pills.contains(.notInLibrary) && store.libraryItems.contains(where: { $0.stableKey == item.stableKey }) {
+            return false
+        }
+        return true
+    }
+
     private var filteredResults: [MetaPreview] {
         results.filter { item in
+            if !passesQuickPills(item, pills: selectedQuickPills) { return false }
             if let g = selectedGenre {
                 let genres = (item.genres ?? []).map { $0.lowercased() }
                 let target = g.lowercased()
@@ -241,8 +398,10 @@ struct SearchView: View {
 
                 if query.trimmingCharacters(in: .whitespaces).isEmpty {
                     moodChipBar
+                    quickPillBar
                 } else {
                     filterBar
+                    quickPillBar
                 }
 
                 if isSearching {
@@ -344,6 +503,52 @@ struct SearchView: View {
         }
     }
 
+    private var quickPillBar: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 7) {
+                ForEach(SearchQuickPill.allCases) { pill in
+                    let isSelected = selectedQuickPills.contains(pill)
+                    Button {
+                        withAnimation(.snappy(duration: 0.2)) {
+                            if isSelected {
+                                selectedQuickPills.remove(pill)
+                            } else {
+                                if pill == .moviesOnly { selectedQuickPills.remove(.seriesOnly) }
+                                if pill == .seriesOnly { selectedQuickPills.remove(.moviesOnly) }
+                                if pill == .under90m { selectedQuickPills.remove(.under2h); selectedQuickPills.remove(.epics) }
+                                if pill == .under2h { selectedQuickPills.remove(.under90m); selectedQuickPills.remove(.epics) }
+                                if pill == .epics { selectedQuickPills.remove(.under90m); selectedQuickPills.remove(.under2h) }
+                                if pill == .topRated { selectedQuickPills.remove(.eliteRated) }
+                                if pill == .eliteRated { selectedQuickPills.remove(.topRated) }
+                                selectedQuickPills.insert(pill)
+                            }
+                        }
+                        if query.trimmingCharacters(in: .whitespaces).isEmpty {
+                            Task { await loadBrowseResults() }
+                        }
+                    } label: {
+                        Text(pill.rawValue)
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(isSelected ? .black : .white.opacity(0.8))
+                            .padding(.horizontal, 11)
+                            .padding(.vertical, 6)
+                            .background(
+                                isSelected ? Color.white : Color.white.opacity(0.06),
+                                in: Capsule()
+                            )
+                            .overlay(
+                                Capsule()
+                                    .strokeBorder(isSelected ? Color.white : Color.white.opacity(0.14), lineWidth: 0.7)
+                            )
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.bottom, 8)
+        }
+    }
+
     // MARK: - Discovery Feed
 
     private var discoveryFeed: some View {
@@ -372,7 +577,15 @@ struct SearchView: View {
                                 .foregroundStyle(.secondary)
                                 .padding(.horizontal, 16)
                         } else {
-                            posterGrid(items: Array(moodResults.prefix(12)), idPrefix: "mood-\(mood.id)")
+                            let filteredMood = moodResults.filter { passesQuickPills($0, pills: selectedQuickPills) }
+                            if filteredMood.isEmpty {
+                                Text("No matches for \(mood.title) with your active filters.")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .padding(.horizontal, 16)
+                            } else {
+                                posterGrid(items: Array(filteredMood.prefix(12)), idPrefix: "mood-\(mood.id)")
+                            }
                         }
                     }
                 }
@@ -484,11 +697,12 @@ struct SearchView: View {
         VStack(alignment: .leading, spacing: 12) {
             discoverySectionHeader(
                 title: "Browse by Service & Era",
-                trailing: (selectedProvider != nil || selectedEra != nil) ? "Reset" : nil
+                trailing: (selectedProvider != nil || selectedEra != nil || !selectedQuickPills.isEmpty) ? "Reset" : nil
             ) {
                 withAnimation(.snappy) {
                     selectedProvider = nil
                     selectedEra = nil
+                    selectedQuickPills = []
                     browseResults = []
                 }
             }
@@ -560,7 +774,7 @@ struct SearchView: View {
                 .padding(.horizontal, 16)
             }
 
-            if selectedProvider != nil || selectedEra != nil {
+            if selectedProvider != nil || selectedEra != nil || !selectedQuickPills.isEmpty {
                 if isLoadingBrowse {
                     ProgressView()
                         .tint(store.theme.accent)
@@ -798,34 +1012,40 @@ struct SearchView: View {
     }
 
     private func loadBrowseResults() async {
-        guard selectedProvider != nil || selectedEra != nil else {
+        guard selectedProvider != nil || selectedEra != nil || !selectedQuickPills.isEmpty else {
             browseResults = []
             return
         }
         isLoadingBrowse = true
         defer { isLoadingBrowse = false }
         let cred = tmdbCredential
-        let range = selectedEra.map { ($0.startYear, $0.endYear) }
+        let range = selectedEra.map { ($0.startYear, $0.endYear) } ?? (selectedQuickPills.contains(.newReleases) ? (2025, 2026) : nil)
+        let mediaType = selectedQuickPills.contains(.seriesOnly) ? "series" : "movie"
+        let maxRuntime: Int? = selectedQuickPills.contains(.under90m) ? 90 : (selectedQuickPills.contains(.under2h) ? 120 : nil)
+        let minVote: Double? = selectedQuickPills.contains(.eliteRated) ? 8.0 : (selectedQuickPills.contains(.topRated) ? 7.5 : nil)
         if !cred.isEmpty {
             let items = await MetadataProviderService.shared.fetchDiscoverCatalog(
-                mediaType: "movie",
+                mediaType: mediaType,
                 providerId: selectedProvider?.tmdbProviderId,
                 yearRange: range,
-                sortBy: "popularity.desc",
+                maxRuntime: maxRuntime,
+                minVoteAverage: minVote,
+                sortBy: minVote != nil ? "vote_average.desc" : "popularity.desc",
                 credential: cred,
                 language: store.tmdbLanguage
             )
             if !items.isEmpty {
-                browseResults = items
+                browseResults = items.filter { passesQuickPills($0, pills: selectedQuickPills) }
                 return
             }
         }
-        // Fallback filter against loaded Home catalogs by era
+        // Fallback filter against loaded Home catalogs by era + quick pills
         browseResults = localCatalogPool.filter { item in
-            guard let range else { return true }
-            let rawYear = String((item.releaseInfo ?? "").prefix(4))
-            guard let yr = Int(rawYear) else { return false }
-            return yr >= range.0 && yr <= range.1
+            if let range {
+                let rawYear = String((item.releaseInfo ?? "").prefix(4))
+                guard let yr = Int(rawYear), yr >= range.0 && yr <= range.1 else { return false }
+            }
+            return passesQuickPills(item, pills: selectedQuickPills)
         }
     }
 
