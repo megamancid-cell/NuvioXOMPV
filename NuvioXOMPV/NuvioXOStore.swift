@@ -868,11 +868,13 @@ final class NuvioXOStore: ObservableObject {
               let url = preferredURL else { return }
         inFlightColorKeys.insert(key)
         Task.detached(priority: .utility) {
-            var req = URLRequest(url: url)
-            req.timeoutInterval = 10
-            guard let (data, _) = try? await URLSession.shared.data(for: req),
-                  let uiImage = UIImage(data: data),
-                  let cgImage = uiImage.cgImage else { return }
+            guard let uiImage = await ImageCacheService.shared.loadImage(from: url),
+                  let cgImage = uiImage.cgImage else {
+                await MainActor.run {
+                    _ = self.inFlightColorKeys.remove(key)
+                }
+                return
+            }
 
             let w = 8
             let h = 8

@@ -38,11 +38,10 @@ struct PosterCardView: View {
                     .resizable()
                     .scaledToFill()
                     .opacity(posterRevealed ? 1.0 : 0.0)
-                    .scaleEffect(posterRevealed ? 1.0 : 1.04)
-                    .blur(radius: posterRevealed ? 0 : 8)
+                    .scaleEffect(posterRevealed ? 1.0 : 1.03)
                     .onAppear {
                         if !posterRevealed {
-                            withAnimation(.easeOut(duration: 0.28)) {
+                            withAnimation(.easeOut(duration: 0.22)) {
                                 posterRevealed = true
                             }
                         }
@@ -142,7 +141,7 @@ struct PosterCardView: View {
                     lineWidth: 0.75
                 )
         )
-        .shadow(color: .black.opacity(0.32), radius: 8, y: 4)
+        .shadow(color: .black.opacity(0.28), radius: 5, y: 3)
         .sheet(isPresented: $showQuickTrailer) {
             NavigationStack {
                 ZStack {

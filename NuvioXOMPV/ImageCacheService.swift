@@ -76,9 +76,11 @@ final class ImageCacheService: @unchecked Sendable {
               let img = UIImage(data: data) else {
             return nil
         }
-        let cost = Int(img.size.width * img.size.height * img.scale * img.scale * 4)
-        cache.setObject(img, forKey: url as NSURL, cost: max(cost, 1))
-        return img
+        // Pre-decode off the main thread to avoid scroll hitches during CoreAnimation commit.
+        let decoded = img.preparingForDisplay() ?? img
+        let cost = Int(decoded.size.width * decoded.size.height * decoded.scale * decoded.scale * 4)
+        cache.setObject(decoded, forKey: url as NSURL, cost: max(cost, 1))
+        return decoded
     }
 
     func prefetch(urls: [URL]) {
@@ -157,7 +159,7 @@ struct CachedAsyncImage<Content: View, Placeholder: View>: View {
 
     var body: some View {
         Group {
-            if let uiImage = loadedImage ?? (url.flatMap { ImageCacheService.shared.cachedImage(for: $0) }) {
+            if let uiImage = loadedImage {
                 content(Image(uiImage: uiImage))
             } else {
                 placeholder()

@@ -14,6 +14,8 @@ struct SettingsView: View {
     @State private var tmdbTestOK: Bool = false
     @State private var isTestingTMDB: Bool = false
     @State private var expandedSections: Set<String> = ["Layout & Interface", "Sources & Live TV"]
+    @State private var cachedBackupJSON: String = "{}"
+    @State private var isPreparingBackup: Bool = false
 
     var body: some View {
         ZStack {
@@ -91,7 +93,7 @@ struct SettingsView: View {
                         cardDivider
 
                         ShareLink(
-                            item: store.exportNuvioBackupJSON(),
+                            item: cachedBackupJSON,
                             subject: Text("NuvioXO Settings Backup"),
                             message: Text("Nuvio settings backup JSON")
                         ) {
@@ -99,10 +101,15 @@ struct SettingsView: View {
                                 icon: "square.and.arrow.up.fill",
                                 color: .green,
                                 title: "Export Nuvio Backup (.json)",
-                                detail: "Share / Save"
+                                detail: isPreparingBackup ? "Preparing..." : "Share / Save"
                             )
                         }
                         .buttonStyle(.plain)
+                        .task {
+                            isPreparingBackup = true
+                            cachedBackupJSON = store.exportNuvioBackupJSON()
+                            isPreparingBackup = false
+                        }
 
                         if let backupStatusMessage {
                             Text(backupStatusMessage)
@@ -277,10 +284,10 @@ struct SettingsView: View {
 
                     settingsCard(title: "Anime & Fillers", icon: "sparkles", iconColor: .orange) {
                         toggleRow(icon: "tag.fill", color: .orange, title: "Show Filler & Mixed Badges", isOn: $store.showFillerBadges)
-                        toggleRow(icon: "eye.slash.fill", color: .red, title: "Hide Filler Episodes", isOn: $store.hideAnimeFillers)
-                        toggleRow(icon: "forward.end.fill", color: .yellow, title: "Skip Filler in Up Next", isOn: $store.skipFillerEpisodes)
                         cardDivider
-                        toggleRow(icon: "eye.slash.fill", color: .red, title: "Hide Pure Filler Episodes", isOn: $store.hideAnimeFillers)
+                        toggleRow(icon: "eye.slash.fill", color: .red, title: "Hide Filler Episodes", isOn: $store.hideAnimeFillers)
+                        cardDivider
+                        toggleRow(icon: "forward.end.fill", color: .yellow, title: "Skip Filler in Up Next", isOn: $store.skipFillerEpisodes)
                         cardDivider
                         toggleRow(icon: "forward.end.fill", color: .pink, title: "Auto-Skip Pure Filler", isOn: $store.autoSkipFillers)
                     }
@@ -715,9 +722,9 @@ struct SettingsView: View {
                             }
                             .padding(.horizontal, 12)
                             .padding(.vertical, 8)
-                            .xoLiquidGlass(enabled: store.glassUIEnabled, style: store.glassStyle, cornerRadius: 99)
+                            .background(Color.white.opacity(selected ? 0.14 : 0.07), in: Capsule())
                             .overlay(
-                                Capsule().strokeBorder(selected ? preset.accent : .clear, lineWidth: 1.3)
+                                Capsule().strokeBorder(selected ? preset.accent : Color.white.opacity(0.14), lineWidth: selected ? 1.3 : 0.75)
                             )
                         }
                         .buttonStyle(.plain)
@@ -792,7 +799,14 @@ struct SettingsView: View {
                             .frame(width: 78)
                             .padding(.vertical, 8)
                             .padding(.horizontal, 4)
-                            .xoLiquidGlass(enabled: store.glassUIEnabled, style: store.glassStyle, cornerRadius: 18)
+                            .background(
+                                Color.white.opacity(isSelected ? 0.12 : 0.05),
+                                in: RoundedRectangle(cornerRadius: 18, style: .continuous)
+                            )
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                                    .strokeBorder(Color.white.opacity(isSelected ? 0.24 : 0.10), lineWidth: 0.75)
+                            )
                         }
                         .buttonStyle(.plain)
                     }
@@ -811,12 +825,7 @@ struct SettingsView: View {
 
     @ViewBuilder
     private func appIconPreview(for option: AppIconOption) -> some View {
-        if let url = Bundle.main.url(forResource: option.resourceName, withExtension: "png"),
-           let uiImage = UIImage(contentsOfFile: url.path) {
-            Image(uiImage: uiImage)
-                .resizable()
-                .scaledToFill()
-        } else if let uiImage = UIImage(named: option.resourceName) {
+        if let uiImage = AppIconPreviewCache.image(for: option.resourceName) {
             Image(uiImage: uiImage)
                 .resizable()
                 .scaledToFill()
@@ -1031,6 +1040,47 @@ struct SettingsView: View {
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
+    }
+}
+
+private enum AppIconPreviewCache {
+    private static var cache: [String: UIImage] = [:]
+
+    static func image(for resourceName: String) -> UIImage? {
+        if let cached = cache[resourceName] {
+            return cached
+        }
+        // Prefer pre-sized @2x/@3x bundle icons to avoid decoding 1024x1024 PNGs on the main thread.
+        let candidates = ["\(resourceName)@3x", "\(resourceName)@2x", resourceName]
+        var loaded: UIImage?
+        for name in candidates {
+            if let img = UIImage(named: name) {
+                loaded = img
+                break
+            }
+            if let url = Bundle.main.url(forResource: name, withExtension: "png"),
+               let img = UIImage(contentsOfFile: url.path) {
+                loaded = img
+                break
+            }
+        }
+        guard let source = loaded else { return nil }
+        let maxSide: CGFloat = 198
+        let size = source.size
+        let result: UIImage
+        if size.width > maxSide || size.height > maxSide {
+            let scale = min(maxSide / max(size.width, 1), maxSide / max(size.height, 1))
+            let target = CGSize(width: max(1, (size.width * scale).rounded()), height: max(1, (size.height * scale).rounded()))
+            let format = UIGraphicsImageRendererFormat()
+            format.scale = 1
+            result = UIGraphicsImageRenderer(size: target, format: format).image { _ in
+                source.draw(in: CGRect(origin: .zero, size: target))
+            }
+        } else {
+            result = source
+        }
+        cache[resourceName] = result
+        return result
     }
 }
 

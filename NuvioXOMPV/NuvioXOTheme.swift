@@ -118,6 +118,7 @@ struct AuraBackgroundView: View {
                             endRadius: geo.size.width * 0.65
                         )
                     }
+                    .drawingGroup()
                 }
                 .ignoresSafeArea()
             }
