@@ -3,12 +3,17 @@ import UIKit
 import UniformTypeIdentifiers
 
 struct SettingsView: View {
+    private enum SettingsSheet: String, Identifiable {
+        case xperience
+        case account
+        case bulkImport
+        case pasteJSON
+        case backupImporter
+        var id: String { rawValue }
+    }
+
     @EnvironmentObject private var store: NuvioXOStore
-    @State private var showXperienceSheet: Bool = false
-    @State private var showAccountSheet: Bool = false
-    @State private var showBackupImporter: Bool = false
-    @State private var showBulkImportSheet: Bool = false
-    @State private var showPasteJSONSheet: Bool = false
+    @State private var activeSheet: SettingsSheet?
     @State private var backupStatusMessage: String?
     @State private var tmdbTestStatus: String?
     @State private var tmdbTestOK: Bool = false
@@ -27,540 +32,22 @@ struct SettingsView: View {
             )
 
             ScrollView(.vertical, showsIndicators: false) {
-                VStack(alignment: .leading, spacing: 18) {
+                LazyVStack(alignment: .leading, spacing: 18) {
                     accountHeroCard
-
                     themeSwatchBar
-
                     appIconPickerCard
-
-                    settingsCard(title: "Layout & Interface", icon: "square.grid.2x2.fill", iconColor: .blue) {
-                        NavigationLink {
-                            LayoutSettingsView()
-                        } label: {
-                            navRow(
-                                icon: "rectangle.3.offgrid.fill",
-                                color: .blue,
-                                title: "Layout",
-                                detail: store.tabBarModeRaw,
-                                detailColor: store.theme.accent
-                            )
-                        }
-                        .buttonStyle(.plain)
-                    }
-
-                    settingsCard(title: "Backup & Restore", icon: "externaldrive.fill.badge.icloud", iconColor: .cyan) {
-                        Button {
-                            showBackupImporter = true
-                        } label: {
-                            navRow(
-                                icon: "square.and.arrow.down.fill",
-                                color: store.theme.accent,
-                                title: "Import Nuvio Backup (.json)",
-                                detail: "One-tap restore"
-                            )
-                        }
-                        .buttonStyle(.plain)
-
-                        cardDivider
-
-                        Button {
-                            showBulkImportSheet = true
-                        } label: {
-                            navRow(
-                                icon: "text.badge.plus",
-                                color: .indigo,
-                                title: "Bulk Paste Addon URLs",
-                                detail: "Multiple links"
-                            )
-                        }
-                        .buttonStyle(.plain)
-
-                        cardDivider
-
-                        Button {
-                            showPasteJSONSheet = true
-                        } label: {
-                            navRow(
-                                icon: "doc.text.fill",
-                                color: .teal,
-                                title: "Paste Backup JSON",
-                                detail: "Direct paste"
-                            )
-                        }
-                        .buttonStyle(.plain)
-
-                        cardDivider
-
-                        ShareLink(
-                            item: cachedBackupJSON,
-                            subject: Text("NuvioXO Settings Backup"),
-                            message: Text("Nuvio settings backup JSON")
-                        ) {
-                            navRow(
-                                icon: "square.and.arrow.up.fill",
-                                color: .green,
-                                title: "Export Nuvio Backup (.json)",
-                                detail: isPreparingBackup ? "Preparing..." : "Share / Save"
-                            )
-                        }
-                        .buttonStyle(.plain)
-                        .task {
-                            isPreparingBackup = true
-                            cachedBackupJSON = store.exportNuvioBackupJSON()
-                            isPreparingBackup = false
-                        }
-
-                        if let backupStatusMessage {
-                            Text(backupStatusMessage)
-                                .font(.caption)
-                                .foregroundStyle(store.theme.accent)
-                                .padding(.horizontal, 14)
-                                .padding(.bottom, 10)
-                        }
-                    }
-
-                    settingsCard(title: "Sources & Live TV", icon: "sparkles.tv.fill", iconColor: store.theme.accent) {
-                        Button {
-                            showXperienceSheet = true
-                        } label: {
-                            navRow(
-                                icon: "sparkles.tv.fill",
-                                color: .purple,
-                                title: "Xperience Profile",
-                                detail: store.isXperienceConnected ? "Connected" : "Set Up",
-                                detailColor: store.isXperienceConnected ? store.theme.accent : .secondary
-                            )
-                        }
-                        .buttonStyle(.plain)
-
-                        cardDivider
-
-                        NavigationLink {
-                            AddonsView()
-                        } label: {
-                            navRow(
-                                icon: "puzzlepiece.extension.fill",
-                                color: .orange,
-                                title: "Stremio Addons",
-                                detail: "\(store.addons.filter(\.enabled).count) active"
-                            )
-                        }
-                        .buttonStyle(.plain)
-
-                        cardDivider
-
-                        NavigationLink {
-                            PluginsView()
-                        } label: {
-                            navRow(
-                                icon: "shippingbox.fill",
-                                color: .indigo,
-                                title: "Plugins",
-                                detail: "\(store.pluginRepositories.reduce(0) { $0 + $1.providers.count }) providers"
-                            )
-                        }
-                        .buttonStyle(.plain)
-
-                        cardDivider
-
-                        NavigationLink {
-                            LiveTVView()
-                        } label: {
-                            navRow(
-                                icon: "tv.fill",
-                                color: .mint,
-                                title: "Live TV (M3U)",
-                                detail: store.liveChannels.isEmpty ? "Configure" : "\(store.liveChannels.count) ch"
-                            )
-                        }
-                        .buttonStyle(.plain)
-
-                        cardDivider
-
-                        toggleRow(
-                            icon: "antenna.radiowaves.left.and.right",
-                            color: .teal,
-                            title: "EPG Auto-Detect",
-                            isOn: $store.liveTVEpgAutoDetect
-                        )
-                    }
-
-                    settingsCard(title: "Home & Hero", icon: "rectangle.stack.fill", iconColor: .pink) {
-                        pickerRow(icon: "photo.artframe", color: .pink, title: "Hero Display Mode", selection: $store.heroModeRaw) {
-                            ForEach(HeroDisplayMode.allCases) { mode in
-                                Text(mode.rawValue).tag(mode.rawValue)
-                            }
-                        }
-
-                        if store.heroMode != .off {
-                            cardDivider
-                            toggleRow(icon: "paintpalette.fill", color: .purple, title: "Hero Adaptive Color Bleed", isOn: $store.heroAdaptiveBackground)
-                            cardDivider
-                            toggleRow(icon: "play.tv.fill", color: .red, title: "Hero Trailer Autoplay", isOn: $store.heroTrailerAutoplay)
-                            if store.heroTrailerAutoplay {
-                                cardDivider
-                                toggleRow(icon: "speaker.wave.2.fill", color: .orange, title: "Start with Sound", isOn: $store.heroTrailerStartWithSound)
-                                cardDivider
-                                HStack {
-                                    iconBadge("timer", color: .yellow)
-                                    Text("Trailer Start Delay")
-                                        .font(.subheadline)
-                                    Spacer()
-                                    Stepper("\(store.heroTrailerDelaySeconds)s", value: $store.heroTrailerDelaySeconds, in: 0...10)
-                                        .fixedSize()
-                                }
-                                .padding(.horizontal, 14)
-                                .padding(.vertical, 10)
-                            }
-                        }
-
-                        cardDivider
-                        toggleRow(icon: "tv.and.mediabox", color: .blue, title: "Streaming Service Hero Cards", isOn: $store.showStreamingHeroCards)
-                        cardDivider
-                        toggleRow(icon: "clock.arrow.circlepath", color: .green, title: "Show Continue Watching", isOn: $store.showContinueWatching)
-                        cardDivider
-                        toggleRow(icon: "star.fill", color: .yellow, title: "Show Poster Ratings", isOn: $store.showPosterRatings)
-                        cardDivider
-                        sliderRow(
-                            icon: "square.on.square",
-                            color: .indigo,
-                            title: "Poster Corner Radius",
-                            valueText: "\(Int(store.posterCornerRadius))pt",
-                            value: $store.posterCornerRadius,
-                            range: 6...18,
-                            step: 2
-                        )
-                    }
-
-                    settingsCard(title: "Appearance & Liquid Glass", icon: "wand.and.stars", iconColor: .purple) {
-                        pickerRow(icon: "sparkles", color: .cyan, title: "Glass UI Style", selection: $store.glassStyleRaw) {
-                            ForEach(GlassUIStyle.allCases) { style in
-                                Text(style.rawValue).tag(style.rawValue)
-                            }
-                        }
-                        cardDivider
-                        toggleRow(icon: "dock.rectangle", color: .blue, title: "Collapsible Tab Bar", isOn: $store.collapsibleTabBarEnabled)
-                        cardDivider
-                        toggleRow(icon: "square.3.layers.3d", color: .purple, title: "Liquid Glass Surfaces", isOn: $store.glassUIEnabled)
-                        cardDivider
-                        toggleRow(icon: "sun.max.fill", color: .orange, title: "Aura Dynamic Background", isOn: $store.dynamicBackgroundEnabled)
-                        cardDivider
-                        toggleRow(icon: "underline", color: store.theme.accent, title: "Catalog Accent Underline", isOn: $store.accentUnderlineEnabled)
-                        cardDivider
-                        toggleRow(icon: "eye.slash", color: .gray, title: "Dim Watched on Home", isOn: $store.dimWatchedOnHome)
-                        cardDivider
-                        toggleRow(icon: "moon.fill", color: .black, title: "AMOLED Pure Black", isOn: $store.amoledEnabled)
-                        cardDivider
-                        pickerRow(icon: "globe", color: .blue, title: "App Language", selection: $store.appLanguageRaw) {
-                            ForEach(["System", "English", "Spanish", "French", "German", "Japanese", "Portuguese", "Arabic"], id: \.self) { lang in
-                                Text(lang).tag(lang)
-                            }
-                        }
-                        cardDivider
-                        VStack(alignment: .leading, spacing: 6) {
-                            HStack {
-                                iconBadge("photo.fill", color: .mint)
-                                Text("Custom Background Image URL")
-                                    .font(.subheadline)
-                                Spacer()
-                                if !store.customBackgroundImageURL.isEmpty {
-                                    Button("Clear") { store.customBackgroundImageURL = "" }
-                                        .font(.caption.weight(.semibold))
-                                        .foregroundStyle(store.theme.accent)
-                                }
-                            }
-                            TextField("https://... (optional backdrop)", text: $store.customBackgroundImageURL)
-                                .textInputAutocapitalization(.never)
-                                .autocorrectionDisabled()
-                                .keyboardType(.URL)
-                                .font(.caption)
-                                .padding(10)
-                                .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                        }
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 10)
-                    }
-
-                    settingsCard(title: "Anime & Fillers", icon: "sparkles", iconColor: .orange) {
-                        toggleRow(icon: "tag.fill", color: .orange, title: "Show Filler & Mixed Badges", isOn: $store.showFillerBadges)
-                        cardDivider
-                        toggleRow(icon: "eye.slash.fill", color: .red, title: "Hide Filler Episodes", isOn: $store.hideAnimeFillers)
-                        cardDivider
-                        toggleRow(icon: "forward.end.fill", color: .yellow, title: "Skip Filler in Up Next", isOn: $store.skipFillerEpisodes)
-                        cardDivider
-                        toggleRow(icon: "forward.end.fill", color: .pink, title: "Auto-Skip Pure Filler", isOn: $store.autoSkipFillers)
-                    }
-
-                    settingsCard(title: "Streams & Providers", icon: "bolt.horizontal.fill", iconColor: .yellow) {
-                        toggleRow(icon: "bolt.fill", color: .yellow, title: "Prefer Cached Streams", isOn: $store.preferCachedStreams)
-                        cardDivider
-                        toggleRow(icon: "arrow.down.circle", color: .red, title: "Hide Low Quality (< 720p)", isOn: $store.hideLowQualityStreams)
-                        cardDivider
-                        toggleRow(icon: "4k.tv.fill", color: .blue, title: "Show Quality Badges (4K / DV / Atmos)", isOn: $store.showQualityBadges)
-                        cardDivider
-                        toggleRow(icon: "rectangle.3.group.fill", color: .teal, title: "Group Streams by Addon", isOn: $store.groupStreamsByAddon)
-                        cardDivider
-                        toggleRow(icon: "film.fill", color: .cyan, title: "Enable TMDB Metadata API", isOn: $store.tmdbEnabled)
-                        cardDivider
-                        toggleRow(icon: "star.square.fill", color: .yellow, title: "Enable IMDb / OMDb API", isOn: $store.imdbEnabled)
-                        cardDivider
-                        VStack(spacing: 8) {
-                            HStack(spacing: 8) {
-                                TextField("TMDB API Key (v3) or Read Access Token", text: $store.tmdbAPIKey)
-                                    .textInputAutocapitalization(.never)
-                                    .autocorrectionDisabled()
-                                    .font(.caption)
-                                    .padding(10)
-                                    .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-
-                                Button {
-                                    Task {
-                                        isTestingTMDB = true
-                                        let (ok, msg) = await MetadataProviderService.shared.testTMDBCredential(store.tmdbAPIKey)
-                                        tmdbTestOK = ok
-                                        tmdbTestStatus = msg
-                                        isTestingTMDB = false
-                                    }
-                                } label: {
-                                    if isTestingTMDB {
-                                        ProgressView().controlSize(.small)
-                                            .padding(.horizontal, 10)
-                                    } else {
-                                        Text("Test")
-                                            .font(.caption.weight(.semibold))
-                                            .padding(.horizontal, 12)
-                                            .padding(.vertical, 9)
-                                    }
-                                }
-                                .background(store.theme.accent.opacity(0.22), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                                .foregroundStyle(.white)
-                            }
-
-                            if let tmdbTestStatus {
-                                HStack(spacing: 6) {
-                                    Image(systemName: tmdbTestOK ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
-                                        .foregroundStyle(tmdbTestOK ? .green : .orange)
-                                    Text(tmdbTestStatus)
-                                        .font(.caption2)
-                                        .foregroundStyle(tmdbTestOK ? .green : .orange)
-                                    Spacer()
-                                }
-                            }
-
-                            TextField("IMDb / OMDb API Key", text: $store.imdbOmdbAPIKey)
-                                .textInputAutocapitalization(.never)
-                                .autocorrectionDisabled()
-                                .font(.caption)
-                                .padding(10)
-                                .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-
-                            TextField("RPDB Poster Key (optional)", text: $store.rpdbAPIKey)
-                                .textInputAutocapitalization(.never)
-                                .autocorrectionDisabled()
-                                .font(.caption)
-                                .padding(10)
-                                .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                        }
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 10)
-
-                        cardDivider
-
-                        NavigationLink {
-                            IntegrationsSettingsView()
-                        } label: {
-                            navRow(icon: "puzzlepiece.extension.fill", color: .blue, title: "Integrations", detail: "TMDB, OMDb, WebDAV, Usenet")
-                        }
-                        .buttonStyle(.plain)
-
-                        cardDivider
-
-                        NavigationLink {
-                            TmdbGranularSettingsView()
-                        } label: {
-                            navRow(icon: "slider.horizontal.3", color: .cyan, title: "TMDB Enrichment", detail: store.tmdbLanguage)
-                        }
-                        .buttonStyle(.plain)
-
-                        cardDivider
-
-                        NavigationLink {
-                            MdbListSettingsView()
-                        } label: {
-                            navRow(icon: "chart.bar.fill", color: .purple, title: "MDBList Ratings", detail: store.mdbListEnabled ? "On" : "Off")
-                        }
-                        .buttonStyle(.plain)
-
-                        cardDivider
-
-                        NavigationLink {
-                            DebridSettingsView()
-                        } label: {
-                            navRow(icon: "bolt.shield.fill", color: .orange, title: "Debrid & Cloud", detail: store.debridEnabled ? store.debridProviderRaw : "Off")
-                        }
-                        .buttonStyle(.plain)
-                    }
-
-                    settingsCard(title: "Player & Gestures", icon: "play.rectangle.fill", iconColor: .green) {
-                        toggleRow(icon: "rectangle.inset.filled", color: .cyan, title: "Glass Backgrounds on Controls", isOn: $store.playerGlassControls)
-                        cardDivider
-                        toggleRow(icon: "sparkles.rectangle.stack", color: .cyan, title: "Adaptive Player Control Glass", isOn: $store.adaptivePlayerGlass)
-                        cardDivider
-                        toggleRow(icon: "gobackward.10", color: .blue, title: "Show Skip Buttons", isOn: $store.showSkipButtons)
-                        if store.showSkipButtons {
-                            cardDivider
-                            pickerRow(icon: "forward.fill", color: .indigo, title: "Skip Step", selection: $store.seekStepSeconds) {
-                                Text("5s").tag(5)
-                                Text("10s").tag(10)
-                                Text("15s").tag(15)
-                                Text("30s").tag(30)
-                            }
-                        }
-                        cardDivider
-                        pickerRow(icon: "gauge.with.needle", color: .green, title: "Default Speed", selection: $store.defaultPlaybackSpeed) {
-                            Text("1.0x").tag(1.0)
-                            Text("1.25x").tag(1.25)
-                            Text("1.5x").tag(1.5)
-                            Text("2.0x").tag(2.0)
-                        }
-                        cardDivider
-                        toggleRow(icon: "clock.fill", color: .teal, title: "Show End Time (ends at HH:mm)", isOn: $store.showEndTime)
-                        cardDivider
-                        toggleRow(icon: "textformat", color: .purple, title: "Show Title Logo in Player", isOn: $store.showTitleLogoInPlayer)
-                        cardDivider
-                        toggleRow(icon: "hand.draw.fill", color: .orange, title: "Swipe to Seek", isOn: $store.swipeToSeek)
-                        cardDivider
-                        toggleRow(icon: "film.stack.fill", color: .pink, title: "Seek Bar Thumbnails", isOn: $store.seekBarThumbnails)
-                        cardDivider
-                        toggleRow(icon: "circle.circle.fill", color: .cyan, title: "Scrubber Handle", isOn: $store.showScrubberHandle)
-                        cardDivider
-                        toggleRow(icon: "forward.frame.fill", color: .mint, title: "Auto-Play Next Episode", isOn: $store.autoPlayNextEpisode)
-                        cardDivider
-                        toggleRow(icon: "pip.enter", color: .blue, title: "Auto-Start Picture-in-Picture", isOn: $store.autoStartPiP)
-                        cardDivider
-                        pickerRow(icon: "eye.circle.fill", color: .amberOrOrange, title: "Eye Filter", selection: $store.eyeFilterRaw) {
-                            ForEach(EyeFilterMode.allCases) { mode in
-                                Text(mode.rawValue).tag(mode.rawValue)
-                            }
-                        }
-                        cardDivider
-                        toggleRow(icon: "chart.bar.xaxis", color: .gray, title: "Stats for Nerds HUD", isOn: $store.showStatsForNerds)
-                        cardDivider
-                        NavigationLink {
-                            PlayerAdvancedSettingsView()
-                        } label: {
-                            navRow(icon: "video.badge.checkmark", color: .blue, title: "iOS Video, Auto-Skip & External Player", detail: store.externalPlayerEnabled ? store.externalPlayerIdRaw : store.resizeModeRaw)
-                        }
-                        .buttonStyle(.plain)
-                    }
-
-                    settingsCard(title: "Audio & Night Mode", icon: "waveform", iconColor: .indigo) {
-                        pickerRow(icon: "moon.stars.fill", color: .indigo, title: "Night Mode", selection: $store.nightModeRaw) {
-                            ForEach(NightModeLevel.allCases) { level in
-                                Text(level.rawValue).tag(level.rawValue)
-                            }
-                        }
-                        cardDivider
-                        sliderRow(
-                            icon: "speaker.wave.2.circle",
-                            color: .purple,
-                            title: "Audio Sync Offset",
-                            valueText: String(format: "%+.1fs", store.audioSyncOffset),
-                            value: $store.audioSyncOffset,
-                            range: -2.0...2.0,
-                            step: 0.1
-                        )
-                    }
-
-                    settingsCard(title: "Subtitles", icon: "captions.bubble.fill", iconColor: .teal) {
-                        subtitleLivePreview
-                            .padding(.horizontal, 14)
-                            .padding(.top, 12)
-                            .padding(.bottom, 6)
-
-                        cardDivider
-                        toggleRow(icon: "wand.and.rays", color: .teal, title: "Subtitle Auto-Sync", isOn: $store.subtitleAutoSync)
-                        cardDivider
-                        sliderRow(
-                            icon: "textformat.size",
-                            color: .cyan,
-                            title: "Subtitle Size",
-                            valueText: "\(Int(store.subtitleSize)) pt",
-                            value: $store.subtitleSize,
-                            range: 12...32,
-                            step: 1
-                        )
-                        cardDivider
-                        toggleRow(icon: "text.aligncenter", color: .blue, title: "Background Per Line", isOn: $store.subtitleBgPerLine)
-                        cardDivider
-                        sliderRow(
-                            icon: "circle.lefthalf.filled",
-                            color: .indigo,
-                            title: "Background Opacity",
-                            valueText: "\(Int(store.subtitleBgOpacity * 100))%",
-                            value: $store.subtitleBgOpacity,
-                            range: 0...1.0,
-                            step: 0.05
-                        )
-                        cardDivider
-                        toggleRow(icon: "shadow", color: .gray, title: "Subtitle Shadow", isOn: $store.subtitleShadow)
-                        cardDivider
-                        toggleRow(icon: "aqi.medium", color: .mint, title: "Outline Blur", isOn: $store.subtitleOutlineBlur)
-                        cardDivider
-                        NavigationLink {
-                            SubtitleAdvancedSettingsView()
-                        } label: {
-                            navRow(icon: "captions.bubble", color: .teal, title: "Languages, SDH & Auto-Sync Tuning", detail: store.preferredSubtitleLanguage.uppercased())
-                        }
-                        .buttonStyle(.plain)
-                    }
-
-                    settingsCard(title: "Watch Progress & Privacy", icon: "lock.shield.fill", iconColor: .gray) {
-                        sliderRow(
-                            icon: "checkmark.circle.fill",
-                            color: .green,
-                            title: "Watched Threshold",
-                            valueText: "\(Int(store.watchedThreshold * 100))%",
-                            value: $store.watchedThreshold,
-                            range: 0.80...0.99,
-                            step: 0.01
-                        )
-                        cardDivider
-                        toggleRow(icon: "hand.raised.fill", color: .red, title: "Private Viewing", isOn: $store.privateViewing)
-                    }
-
-                    settingsCard(title: "General, Downloads & Integrations", icon: "gearshape.2.fill", iconColor: .teal) {
-                        toggleRow(icon: "bell.badge.fill", color: .red, title: "Episode Release Alerts", isOn: $store.episodeReleaseAlertsEnabled)
-                        cardDivider
-                        toggleRow(icon: "clock.arrow.trianglehead.counterclockwise.rotate.90", color: .blue, title: "Save Search History", isOn: $store.searchHistoryEnabled)
-                        cardDivider
-                        pickerRow(icon: "network.badge.shield.half.filled", color: .cyan, title: "DNS over HTTPS", selection: $store.dnsProviderRaw) {
-                            ForEach(["System", "Cloudflare (1.1.1.1)", "Quad9 (9.9.9.9)", "AdGuard DNS"], id: \.self) { dns in
-                                Text(dns).tag(dns)
-                            }
-                        }
-                        cardDivider
-                        NavigationLink {
-                            DownloadsAndNetworkSettingsView()
-                        } label: {
-                            navRow(icon: "arrow.down.circle.fill", color: .green, title: "Downloads, P2P & Discord RPC", detail: store.discordRpcEnabled ? "RPC On" : store.preferredDownloadResolutionRaw)
-                        }
-                        .buttonStyle(.plain)
-                        cardDivider
-                        NavigationLink {
-                            ActivityLogsSettingsView()
-                        } label: {
-                            navRow(icon: "doc.text.magnifyingglass", color: .orange, title: "Activity Logs", detail: "PiP / Audio / MPV")
-                        }
-                        .buttonStyle(.plain)
-                        cardDivider
-                        pickerRow(icon: "arrow.triangle.2.circlepath.circle.fill", color: .purple, title: "Update Channel", selection: $store.updateChannelRaw) {
-                            ForEach(["Stable", "Beta", "Nightly"], id: \.self) { ch in
-                                Text(ch).tag(ch)
-                            }
-                        }
-                    }
+                    layoutSection
+                    backupSection
+                    sourcesSection
+                    homeHeroSection
+                    appearanceSection
+                    animeSection
+                    streamsSection
+                    playerSection
+                    audioSection
+                    subtitlesSection
+                    privacySection
+                    generalSection
                 }
                 .padding(.horizontal, 16)
                 .padding(.top, 10)
@@ -569,25 +56,29 @@ struct SettingsView: View {
             .xoTrackScrollCollapse()
         }
         .navigationTitle("Settings")
-        .sheet(isPresented: $showXperienceSheet) {
+        .sheet(item: $activeSheet) { sheet in
+            settingsSheetContent(for: sheet)
+        }
+    }
+
+    @ViewBuilder
+    private func settingsSheetContent(for sheet: SettingsSheet) -> some View {
+        switch sheet {
+        case .xperience:
             XperienceConnectSheet().environmentObject(store)
-        }
-        .sheet(isPresented: $showAccountSheet) {
+        case .account:
             NuvioAccountSheet().environmentObject(store)
-        }
-        .sheet(isPresented: $showBulkImportSheet) {
+        case .bulkImport:
             BulkAddonImportSheet { count in
                 backupStatusMessage = "Added \(count) addon(s)."
             }
             .environmentObject(store)
-        }
-        .sheet(isPresented: $showPasteJSONSheet) {
+        case .pasteJSON:
             PasteBackupJSONSheet { summary in
                 backupStatusMessage = summary
             }
             .environmentObject(store)
-        }
-        .sheet(isPresented: $showBackupImporter) {
+        case .backupImporter:
             JSONDocumentPicker { result in
                 switch result {
                 case .success(let url):
@@ -601,6 +92,558 @@ struct SettingsView: View {
                     }
                 case .failure(let error):
                     backupStatusMessage = "Could not open file: \(error.localizedDescription)"
+                }
+            }
+        }
+    }
+
+    private var layoutSection: some View {
+        settingsCard(title: "Layout & Interface", icon: "square.grid.2x2.fill", iconColor: .blue) {
+            NavigationLink {
+                LayoutSettingsView()
+            } label: {
+                navRow(
+                    icon: "rectangle.3.offgrid.fill",
+                    color: .blue,
+                    title: "Layout",
+                    detail: store.tabBarModeRaw,
+                    detailColor: store.theme.accent
+                )
+            }
+            .buttonStyle(.plain)
+        }
+    }
+
+    private var backupSection: some View {
+        settingsCard(title: "Backup & Restore", icon: "externaldrive.fill.badge.icloud", iconColor: .cyan) {
+            Button {
+                activeSheet = .backupImporter
+            } label: {
+                navRow(
+                    icon: "square.and.arrow.down.fill",
+                    color: store.theme.accent,
+                    title: "Import Nuvio Backup (.json)",
+                    detail: "One-tap restore"
+                )
+            }
+            .buttonStyle(.plain)
+
+            cardDivider
+
+            Button {
+                activeSheet = .bulkImport
+            } label: {
+                navRow(
+                    icon: "text.badge.plus",
+                    color: .indigo,
+                    title: "Bulk Paste Addon URLs",
+                    detail: "Multiple links"
+                )
+            }
+            .buttonStyle(.plain)
+
+            cardDivider
+
+            Button {
+                activeSheet = .pasteJSON
+            } label: {
+                navRow(
+                    icon: "doc.text.fill",
+                    color: .teal,
+                    title: "Paste Backup JSON",
+                    detail: "Direct paste"
+                )
+            }
+            .buttonStyle(.plain)
+
+            cardDivider
+
+            ShareLink(
+                item: cachedBackupJSON,
+                subject: Text("NuvioXO Settings Backup"),
+                message: Text("Nuvio settings backup JSON")
+            ) {
+                navRow(
+                    icon: "square.and.arrow.up.fill",
+                    color: .green,
+                    title: "Export Nuvio Backup (.json)",
+                    detail: isPreparingBackup ? "Preparing..." : "Share / Save"
+                )
+            }
+            .buttonStyle(.plain)
+            .task {
+                isPreparingBackup = true
+                cachedBackupJSON = store.exportNuvioBackupJSON()
+                isPreparingBackup = false
+            }
+
+            if let backupStatusMessage {
+                Text(backupStatusMessage)
+                    .font(.caption)
+                    .foregroundStyle(store.theme.accent)
+                    .padding(.horizontal, 14)
+                    .padding(.bottom, 10)
+            }
+        }
+    }
+
+    private var sourcesSection: some View {
+        settingsCard(title: "Sources & Live TV", icon: "sparkles.tv.fill", iconColor: store.theme.accent) {
+            Button {
+                activeSheet = .xperience
+            } label: {
+                navRow(
+                    icon: "sparkles.tv.fill",
+                    color: .purple,
+                    title: "Xperience Profile",
+                    detail: store.isXperienceConnected ? "Connected" : "Set Up",
+                    detailColor: store.isXperienceConnected ? store.theme.accent : .secondary
+                )
+            }
+            .buttonStyle(.plain)
+
+            cardDivider
+
+            NavigationLink {
+                AddonsView()
+            } label: {
+                navRow(
+                    icon: "puzzlepiece.extension.fill",
+                    color: .orange,
+                    title: "Stremio Addons",
+                    detail: "\(store.addons.filter(\.enabled).count) active"
+                )
+            }
+            .buttonStyle(.plain)
+
+            cardDivider
+
+            NavigationLink {
+                PluginsView()
+            } label: {
+                navRow(
+                    icon: "shippingbox.fill",
+                    color: .indigo,
+                    title: "Plugins",
+                    detail: "\(store.pluginRepositories.reduce(0) { $0 + $1.providers.count }) providers"
+                )
+            }
+            .buttonStyle(.plain)
+
+            cardDivider
+
+            NavigationLink {
+                LiveTVView()
+            } label: {
+                navRow(
+                    icon: "tv.fill",
+                    color: .mint,
+                    title: "Live TV (M3U)",
+                    detail: store.liveChannels.isEmpty ? "Configure" : "\(store.liveChannels.count) ch"
+                )
+            }
+            .buttonStyle(.plain)
+
+            cardDivider
+
+            toggleRow(
+                icon: "antenna.radiowaves.left.and.right",
+                color: .teal,
+                title: "EPG Auto-Detect",
+                isOn: $store.liveTVEpgAutoDetect
+            )
+        }
+    }
+
+    private var homeHeroSection: some View {
+        settingsCard(title: "Home & Hero", icon: "rectangle.stack.fill", iconColor: .pink) {
+            pickerRow(icon: "photo.artframe", color: .pink, title: "Hero Display Mode", selection: $store.heroModeRaw) {
+                ForEach(HeroDisplayMode.allCases) { mode in
+                    Text(mode.rawValue).tag(mode.rawValue)
+                }
+            }
+
+            if store.heroMode != .off {
+                cardDivider
+                toggleRow(icon: "paintpalette.fill", color: .purple, title: "Hero Adaptive Color Bleed", isOn: $store.heroAdaptiveBackground)
+                cardDivider
+                toggleRow(icon: "play.tv.fill", color: .red, title: "Hero Trailer Autoplay", isOn: $store.heroTrailerAutoplay)
+                if store.heroTrailerAutoplay {
+                    cardDivider
+                    toggleRow(icon: "speaker.wave.2.fill", color: .orange, title: "Start with Sound", isOn: $store.heroTrailerStartWithSound)
+                    cardDivider
+                    HStack {
+                        iconBadge("timer", color: .yellow)
+                        Text("Trailer Start Delay")
+                            .font(.subheadline)
+                        Spacer()
+                        Stepper("\(store.heroTrailerDelaySeconds)s", value: $store.heroTrailerDelaySeconds, in: 0...10)
+                            .fixedSize()
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 10)
+                }
+            }
+
+            cardDivider
+            toggleRow(icon: "tv.and.mediabox", color: .blue, title: "Streaming Service Hero Cards", isOn: $store.showStreamingHeroCards)
+            cardDivider
+            toggleRow(icon: "clock.arrow.circlepath", color: .green, title: "Show Continue Watching", isOn: $store.showContinueWatching)
+            cardDivider
+            toggleRow(icon: "star.fill", color: .yellow, title: "Show Poster Ratings", isOn: $store.showPosterRatings)
+            cardDivider
+            sliderRow(
+                icon: "square.on.square",
+                color: .indigo,
+                title: "Poster Corner Radius",
+                valueText: "\(Int(store.posterCornerRadius))pt",
+                value: $store.posterCornerRadius,
+                range: 6...18,
+                step: 2
+            )
+        }
+    }
+
+    private var appearanceSection: some View {
+        settingsCard(title: "Appearance & Liquid Glass", icon: "wand.and.stars", iconColor: .purple) {
+            pickerRow(icon: "sparkles", color: .cyan, title: "Glass UI Style", selection: $store.glassStyleRaw) {
+                ForEach(GlassUIStyle.allCases) { style in
+                    Text(style.rawValue).tag(style.rawValue)
+                }
+            }
+            cardDivider
+            toggleRow(icon: "dock.rectangle", color: .blue, title: "Collapsible Tab Bar", isOn: $store.collapsibleTabBarEnabled)
+            cardDivider
+            toggleRow(icon: "square.3.layers.3d", color: .purple, title: "Liquid Glass Surfaces", isOn: $store.glassUIEnabled)
+            cardDivider
+            toggleRow(icon: "sun.max.fill", color: .orange, title: "Aura Dynamic Background", isOn: $store.dynamicBackgroundEnabled)
+            cardDivider
+            toggleRow(icon: "underline", color: store.theme.accent, title: "Catalog Accent Underline", isOn: $store.accentUnderlineEnabled)
+            cardDivider
+            toggleRow(icon: "eye.slash", color: .gray, title: "Dim Watched on Home", isOn: $store.dimWatchedOnHome)
+            cardDivider
+            toggleRow(icon: "moon.fill", color: .black, title: "AMOLED Pure Black", isOn: $store.amoledEnabled)
+            cardDivider
+            pickerRow(icon: "globe", color: .blue, title: "App Language", selection: $store.appLanguageRaw) {
+                ForEach(["System", "English", "Spanish", "French", "German", "Japanese", "Portuguese", "Arabic"], id: \.self) { lang in
+                    Text(lang).tag(lang)
+                }
+            }
+            cardDivider
+            VStack(alignment: .leading, spacing: 6) {
+                HStack {
+                    iconBadge("photo.fill", color: .mint)
+                    Text("Custom Background Image URL")
+                        .font(.subheadline)
+                    Spacer()
+                    if !store.customBackgroundImageURL.isEmpty {
+                        Button("Clear") { store.customBackgroundImageURL = "" }
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(store.theme.accent)
+                    }
+                }
+                TextField("https://... (optional backdrop)", text: $store.customBackgroundImageURL)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .keyboardType(.URL)
+                    .font(.caption)
+                    .padding(10)
+                    .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 10)
+        }
+    }
+
+    private var animeSection: some View {
+        settingsCard(title: "Anime & Fillers", icon: "sparkles", iconColor: .orange) {
+            toggleRow(icon: "tag.fill", color: .orange, title: "Show Filler & Mixed Badges", isOn: $store.showFillerBadges)
+            cardDivider
+            toggleRow(icon: "eye.slash.fill", color: .red, title: "Hide Filler Episodes", isOn: $store.hideAnimeFillers)
+            cardDivider
+            toggleRow(icon: "forward.end.fill", color: .yellow, title: "Skip Filler in Up Next", isOn: $store.skipFillerEpisodes)
+            cardDivider
+            toggleRow(icon: "forward.end.fill", color: .pink, title: "Auto-Skip Pure Filler", isOn: $store.autoSkipFillers)
+        }
+    }
+
+    private var streamsSection: some View {
+        settingsCard(title: "Streams & Providers", icon: "bolt.horizontal.fill", iconColor: .yellow) {
+            toggleRow(icon: "bolt.fill", color: .yellow, title: "Prefer Cached Streams", isOn: $store.preferCachedStreams)
+            cardDivider
+            toggleRow(icon: "arrow.down.circle", color: .red, title: "Hide Low Quality (< 720p)", isOn: $store.hideLowQualityStreams)
+            cardDivider
+            toggleRow(icon: "4k.tv.fill", color: .blue, title: "Show Quality Badges (4K / DV / Atmos)", isOn: $store.showQualityBadges)
+            cardDivider
+            toggleRow(icon: "rectangle.3.group.fill", color: .teal, title: "Group Streams by Addon", isOn: $store.groupStreamsByAddon)
+            cardDivider
+            toggleRow(icon: "film.fill", color: .cyan, title: "Enable TMDB Metadata API", isOn: $store.tmdbEnabled)
+            cardDivider
+            toggleRow(icon: "star.square.fill", color: .yellow, title: "Enable IMDb / OMDb API", isOn: $store.imdbEnabled)
+            cardDivider
+            VStack(spacing: 8) {
+                HStack(spacing: 8) {
+                    TextField("TMDB API Key (v3) or Read Access Token", text: $store.tmdbAPIKey)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .font(.caption)
+                        .padding(10)
+                        .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+
+                    Button {
+                        Task {
+                            isTestingTMDB = true
+                            let (ok, msg) = await MetadataProviderService.shared.testTMDBCredential(store.tmdbAPIKey)
+                            tmdbTestOK = ok
+                            tmdbTestStatus = msg
+                            isTestingTMDB = false
+                        }
+                    } label: {
+                        if isTestingTMDB {
+                            ProgressView().controlSize(.small)
+                                .padding(.horizontal, 10)
+                        } else {
+                            Text("Test")
+                                .font(.caption.weight(.semibold))
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 9)
+                        }
+                    }
+                    .background(store.theme.accent.opacity(0.22), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .foregroundStyle(.white)
+                }
+
+                if let tmdbTestStatus {
+                    HStack(spacing: 6) {
+                        Image(systemName: tmdbTestOK ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
+                            .foregroundStyle(tmdbTestOK ? .green : .orange)
+                        Text(tmdbTestStatus)
+                            .font(.caption2)
+                            .foregroundStyle(tmdbTestOK ? .green : .orange)
+                        Spacer()
+                    }
+                }
+
+                TextField("IMDb / OMDb API Key", text: $store.imdbOmdbAPIKey)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .font(.caption)
+                    .padding(10)
+                    .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+
+                TextField("RPDB Poster Key (optional)", text: $store.rpdbAPIKey)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .font(.caption)
+                    .padding(10)
+                    .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 10)
+
+            cardDivider
+
+            NavigationLink {
+                IntegrationsSettingsView()
+            } label: {
+                navRow(icon: "puzzlepiece.extension.fill", color: .blue, title: "Integrations", detail: "TMDB, OMDb, WebDAV, Usenet")
+            }
+            .buttonStyle(.plain)
+
+            cardDivider
+
+            NavigationLink {
+                TmdbGranularSettingsView()
+            } label: {
+                navRow(icon: "slider.horizontal.3", color: .cyan, title: "TMDB Enrichment", detail: store.tmdbLanguage)
+            }
+            .buttonStyle(.plain)
+
+            cardDivider
+
+            NavigationLink {
+                MdbListSettingsView()
+            } label: {
+                navRow(icon: "chart.bar.fill", color: .purple, title: "MDBList Ratings", detail: store.mdbListEnabled ? "On" : "Off")
+            }
+            .buttonStyle(.plain)
+
+            cardDivider
+
+            NavigationLink {
+                DebridSettingsView()
+            } label: {
+                navRow(icon: "bolt.shield.fill", color: .orange, title: "Debrid & Cloud", detail: store.debridEnabled ? store.debridProviderRaw : "Off")
+            }
+            .buttonStyle(.plain)
+        }
+    }
+
+    private var playerSection: some View {
+        settingsCard(title: "Player & Gestures", icon: "play.rectangle.fill", iconColor: .green) {
+            toggleRow(icon: "rectangle.inset.filled", color: .cyan, title: "Glass Backgrounds on Controls", isOn: $store.playerGlassControls)
+            cardDivider
+            toggleRow(icon: "sparkles.rectangle.stack", color: .cyan, title: "Adaptive Player Control Glass", isOn: $store.adaptivePlayerGlass)
+            cardDivider
+            toggleRow(icon: "gobackward.10", color: .blue, title: "Show Skip Buttons", isOn: $store.showSkipButtons)
+            if store.showSkipButtons {
+                cardDivider
+                pickerRow(icon: "forward.fill", color: .indigo, title: "Skip Step", selection: $store.seekStepSeconds) {
+                    Text("5s").tag(5)
+                    Text("10s").tag(10)
+                    Text("15s").tag(15)
+                    Text("30s").tag(30)
+                }
+            }
+            cardDivider
+            pickerRow(icon: "gauge.with.needle", color: .green, title: "Default Speed", selection: $store.defaultPlaybackSpeed) {
+                Text("1.0x").tag(1.0)
+                Text("1.25x").tag(1.25)
+                Text("1.5x").tag(1.5)
+                Text("2.0x").tag(2.0)
+            }
+            cardDivider
+            toggleRow(icon: "clock.fill", color: .teal, title: "Show End Time (ends at HH:mm)", isOn: $store.showEndTime)
+            cardDivider
+            toggleRow(icon: "textformat", color: .purple, title: "Show Title Logo in Player", isOn: $store.showTitleLogoInPlayer)
+            cardDivider
+            toggleRow(icon: "hand.draw.fill", color: .orange, title: "Swipe to Seek", isOn: $store.swipeToSeek)
+            cardDivider
+            toggleRow(icon: "film.stack.fill", color: .pink, title: "Seek Bar Thumbnails", isOn: $store.seekBarThumbnails)
+            cardDivider
+            toggleRow(icon: "circle.circle.fill", color: .cyan, title: "Scrubber Handle", isOn: $store.showScrubberHandle)
+            cardDivider
+            toggleRow(icon: "forward.frame.fill", color: .mint, title: "Auto-Play Next Episode", isOn: $store.autoPlayNextEpisode)
+            cardDivider
+            toggleRow(icon: "pip.enter", color: .blue, title: "Auto-Start Picture-in-Picture", isOn: $store.autoStartPiP)
+            cardDivider
+            pickerRow(icon: "eye.circle.fill", color: .amberOrOrange, title: "Eye Filter", selection: $store.eyeFilterRaw) {
+                ForEach(EyeFilterMode.allCases) { mode in
+                    Text(mode.rawValue).tag(mode.rawValue)
+                }
+            }
+            cardDivider
+            toggleRow(icon: "chart.bar.xaxis", color: .gray, title: "Stats for Nerds HUD", isOn: $store.showStatsForNerds)
+            cardDivider
+            NavigationLink {
+                PlayerAdvancedSettingsView()
+            } label: {
+                navRow(icon: "video.badge.checkmark", color: .blue, title: "iOS Video, Auto-Skip & External Player", detail: store.externalPlayerEnabled ? store.externalPlayerIdRaw : store.resizeModeRaw)
+            }
+            .buttonStyle(.plain)
+        }
+    }
+
+    private var audioSection: some View {
+        settingsCard(title: "Audio & Night Mode", icon: "waveform", iconColor: .indigo) {
+            pickerRow(icon: "moon.stars.fill", color: .indigo, title: "Night Mode", selection: $store.nightModeRaw) {
+                ForEach(NightModeLevel.allCases) { level in
+                    Text(level.rawValue).tag(level.rawValue)
+                }
+            }
+            cardDivider
+            sliderRow(
+                icon: "speaker.wave.2.circle",
+                color: .purple,
+                title: "Audio Sync Offset",
+                valueText: String(format: "%+.1fs", store.audioSyncOffset),
+                value: $store.audioSyncOffset,
+                range: -2.0...2.0,
+                step: 0.1
+            )
+        }
+    }
+
+    private var subtitlesSection: some View {
+        settingsCard(title: "Subtitles", icon: "captions.bubble.fill", iconColor: .teal) {
+            subtitleLivePreview
+                .padding(.horizontal, 14)
+                .padding(.top, 12)
+                .padding(.bottom, 6)
+
+            cardDivider
+            toggleRow(icon: "wand.and.rays", color: .teal, title: "Subtitle Auto-Sync", isOn: $store.subtitleAutoSync)
+            cardDivider
+            sliderRow(
+                icon: "textformat.size",
+                color: .cyan,
+                title: "Subtitle Size",
+                valueText: "\(Int(store.subtitleSize)) pt",
+                value: $store.subtitleSize,
+                range: 12...32,
+                step: 1
+            )
+            cardDivider
+            toggleRow(icon: "text.aligncenter", color: .blue, title: "Background Per Line", isOn: $store.subtitleBgPerLine)
+            cardDivider
+            sliderRow(
+                icon: "circle.lefthalf.filled",
+                color: .indigo,
+                title: "Background Opacity",
+                valueText: "\(Int(store.subtitleBgOpacity * 100))%",
+                value: $store.subtitleBgOpacity,
+                range: 0...1.0,
+                step: 0.05
+            )
+            cardDivider
+            toggleRow(icon: "shadow", color: .gray, title: "Subtitle Shadow", isOn: $store.subtitleShadow)
+            cardDivider
+            toggleRow(icon: "aqi.medium", color: .mint, title: "Outline Blur", isOn: $store.subtitleOutlineBlur)
+            cardDivider
+            NavigationLink {
+                SubtitleAdvancedSettingsView()
+            } label: {
+                navRow(icon: "captions.bubble", color: .teal, title: "Languages, SDH & Auto-Sync Tuning", detail: store.preferredSubtitleLanguage.uppercased())
+            }
+            .buttonStyle(.plain)
+        }
+    }
+
+    private var privacySection: some View {
+        settingsCard(title: "Watch Progress & Privacy", icon: "lock.shield.fill", iconColor: .gray) {
+            sliderRow(
+                icon: "checkmark.circle.fill",
+                color: .green,
+                title: "Watched Threshold",
+                valueText: "\(Int(store.watchedThreshold * 100))%",
+                value: $store.watchedThreshold,
+                range: 0.80...0.99,
+                step: 0.01
+            )
+            cardDivider
+            toggleRow(icon: "hand.raised.fill", color: .red, title: "Private Viewing", isOn: $store.privateViewing)
+        }
+    }
+
+    private var generalSection: some View {
+        settingsCard(title: "General, Downloads & Integrations", icon: "gearshape.2.fill", iconColor: .teal) {
+            toggleRow(icon: "bell.badge.fill", color: .red, title: "Episode Release Alerts", isOn: $store.episodeReleaseAlertsEnabled)
+            cardDivider
+            toggleRow(icon: "clock.arrow.trianglehead.counterclockwise.rotate.90", color: .blue, title: "Save Search History", isOn: $store.searchHistoryEnabled)
+            cardDivider
+            pickerRow(icon: "network.badge.shield.half.filled", color: .cyan, title: "DNS over HTTPS", selection: $store.dnsProviderRaw) {
+                ForEach(["System", "Cloudflare (1.1.1.1)", "Quad9 (9.9.9.9)", "AdGuard DNS"], id: \.self) { dns in
+                    Text(dns).tag(dns)
+                }
+            }
+            cardDivider
+            NavigationLink {
+                DownloadsAndNetworkSettingsView()
+            } label: {
+                navRow(icon: "arrow.down.circle.fill", color: .green, title: "Downloads, P2P & Discord RPC", detail: store.discordRpcEnabled ? "RPC On" : store.preferredDownloadResolutionRaw)
+            }
+            .buttonStyle(.plain)
+            cardDivider
+            NavigationLink {
+                ActivityLogsSettingsView()
+            } label: {
+                navRow(icon: "doc.text.magnifyingglass", color: .orange, title: "Activity Logs", detail: "PiP / Audio / MPV")
+            }
+            .buttonStyle(.plain)
+            cardDivider
+            pickerRow(icon: "arrow.triangle.2.circlepath.circle.fill", color: .purple, title: "Update Channel", selection: $store.updateChannelRaw) {
+                ForEach(["Stable", "Beta", "Nightly"], id: \.self) { ch in
+                    Text(ch).tag(ch)
                 }
             }
         }
@@ -634,7 +677,7 @@ struct SettingsView: View {
                 Spacer()
 
                 Button {
-                    showAccountSheet = true
+                    activeSheet = .account
                 } label: {
                     Text(store.accountSession != nil ? "Manage" : "Sign In")
                         .font(.caption.weight(.bold))
@@ -1043,6 +1086,7 @@ struct SettingsView: View {
     }
 }
 
+@MainActor
 private enum AppIconPreviewCache {
     private static var cache: [String: UIImage] = [:]
 

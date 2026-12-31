@@ -7,8 +7,8 @@ final class ImageCacheService: @unchecked Sendable {
 
     private let cache: NSCache<NSURL, UIImage> = {
         let c = NSCache<NSURL, UIImage>()
-        c.countLimit = 450
-        c.totalCostLimit = 140 * 1024 * 1024
+        c.countLimit = 300
+        c.totalCostLimit = 96 * 1024 * 1024
         return c
     }()
 

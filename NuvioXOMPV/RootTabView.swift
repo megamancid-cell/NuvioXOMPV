@@ -154,7 +154,7 @@ struct RootTabView: View {
         case .shuffle:
             NavigationStack { ShuffleView(namespace: heroNamespace) }
         case .settings:
-            NavigationStack { SettingsView() }
+            NavigationStack { SettingsView().environmentObject(store) }
         }
     }
 }

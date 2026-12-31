@@ -62,7 +62,7 @@ struct HomeView: View {
             }
 
             ScrollView(.vertical, showsIndicators: false) {
-                VStack(alignment: .leading, spacing: 24) {
+                LazyVStack(alignment: .leading, spacing: 24) {
                     if store.heroMode == .fullBleed && !store.heroItems.isEmpty {
                         heroSection(fullBleed: true)
                     } else if store.heroMode == .card && !store.heroItems.isEmpty {
