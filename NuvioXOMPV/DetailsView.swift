@@ -1065,194 +1065,199 @@ struct DetailsView: View {
 
     private var episodesSection: some View {
         VStack(alignment: .leading, spacing: 14) {
-            HStack {
-                Text("Episodes")
-                    .font(.headline)
-                    .foregroundStyle(.white)
-                Spacer()
-                if store.enableEpisodeShuffle, !episodesForSelectedSeason.isEmpty {
-                    Button {
-                        if let randomEp = episodesForSelectedSeason.randomElement() {
-                            streamTarget = StreamTarget(
-                                streamId: randomEp.id,
-                                title: "\(activeMeta.name) · S\(randomEp.seasonNumber)E\(randomEp.episodeNumber)",
-                                season: randomEp.seasonNumber,
-                                episode: randomEp.episodeNumber
-                            )
-                        }
-                    } label: {
-                        Image(systemName: "shuffle")
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(store.theme.accent)
-                    }
-                    .padding(.trailing, 8)
-                }
+            episodesHeaderRow
 
-                if seasons.count > 1 {
-                    Button {
-                        XOHaptics.selection()
-                        withAnimation(.spring(response: 0.28, dampingFraction: 0.84)) {
-                            store.seasonsDisplayPosters.toggle()
-                        }
-                    } label: {
-                        Text(store.seasonsDisplayPosters ? "Posters" : "Text")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(.white.opacity(0.92))
-                            .padding(.horizontal, 11)
-                            .padding(.vertical, 5)
-                            .background(Color.white.opacity(0.12), in: Capsule())
-                            .overlay(Capsule().strokeBorder(Color.white.opacity(0.18), lineWidth: 0.6))
-                    }
-                    .buttonStyle(.plain)
-                    .padding(.trailing, 4)
-                }
+            if seasons.count > 1 {
+                seasonSelectorRow
+            }
 
-                Menu {
-                    ForEach(seasons, id: \.self) { season in
-                        Button(season == 0 ? "Specials" : "Season \(season)") {
-                            selectedSeason = season
-                        }
-                    }
-                } label: {
-                    Label(selectedSeason == 0 ? "Specials" : "Season \(selectedSeason)", systemImage: "chevron.down")
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(pageAccent)
-                }
+            episodesListContent
+        }
+    }
 
-                let allSeasonWatched = !episodesForSelectedSeason.isEmpty && episodesForSelectedSeason.allSatisfy {
-                    store.isEpisodeWatched(meta: activeMeta, season: $0.seasonNumber, episode: $0.episodeNumber)
-                }
-                Menu {
-                    Button {
-                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                        store.markSeasonWatched(episodesForSelectedSeason, meta: activeMeta, watched: !allSeasonWatched)
-                    } label: {
-                        Label(
-                            allSeasonWatched ? "Mark Season \(selectedSeason) Unwatched" : "Mark Season \(selectedSeason) Watched",
-                            systemImage: allSeasonWatched ? "eye.slash" : "checkmark.circle"
+    private var episodesHeaderRow: some View {
+        let allSeasonWatched = !episodesForSelectedSeason.isEmpty && episodesForSelectedSeason.allSatisfy {
+            store.isEpisodeWatched(meta: activeMeta, season: $0.seasonNumber, episode: $0.episodeNumber)
+        }
+        return HStack {
+            Text("Episodes")
+                .font(.headline)
+                .foregroundStyle(.white)
+            Spacer()
+            if store.enableEpisodeShuffle, !episodesForSelectedSeason.isEmpty {
+                Button {
+                    if let randomEp = episodesForSelectedSeason.randomElement() {
+                        streamTarget = StreamTarget(
+                            streamId: randomEp.id,
+                            title: "\(activeMeta.name) · S\(randomEp.seasonNumber)E\(randomEp.episodeNumber)",
+                            season: randomEp.seasonNumber,
+                            episode: randomEp.episodeNumber
                         )
                     }
-
-                    if store.showDownloadButton {
-                        Button {
-                            downloadSelectedSeason()
-                        } label: {
-                            Label("Download Season \(selectedSeason)", systemImage: "arrow.down.circle")
-                        }
-                    }
                 } label: {
-                    Image(systemName: "ellipsis.circle")
+                    Image(systemName: "shuffle")
                         .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(.white.opacity(0.85))
+                        .foregroundStyle(store.theme.accent)
                 }
-                .padding(.leading, 6)
+                .padding(.trailing, 8)
             }
 
             if seasons.count > 1 {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    if store.seasonsDisplayPosters {
-                        LazyHStack(spacing: 10) {
-                            ForEach(seasons, id: \.self) { season in
-                                let isSelected = selectedSeason == season
-                                let seasonTitle = season == 0 ? "Specials" : "Season \(season)"
-                                let seasonThumb: String? = (details?.videos ?? [])
-                                    .first(where: { $0.seasonNumber == season && ($0.thumbnail?.isEmpty == false) })?.thumbnail
-                                    ?? details?.poster
-                                    ?? preview.poster
-                                    ?? details?.background
-                                Button {
-                                    XOHaptics.selection()
-                                    withAnimation(.easeInOut(duration: 0.2)) {
-                                        selectedSeason = season
-                                    }
-                                } label: {
-                                    VStack(spacing: 6) {
-                                        AsyncImage(url: URL(string: seasonThumb ?? "")) { phase in
-                                            switch phase {
-                                            case .success(let img):
-                                                img.resizable().scaledToFill()
-                                            default:
-                                                Rectangle().fill(store.theme.card)
-                                            }
-                                        }
-                                        .frame(width: 90, height: 128)
-                                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                                        .overlay(
-                                            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                                .strokeBorder(
-                                                    isSelected ? pageAccent : Color.white.opacity(0.14),
-                                                    lineWidth: isSelected ? 2.2 : 0.7
-                                                )
-                                        )
-                                        .opacity(isSelected ? 1.0 : 0.72)
-
-                                        Text(seasonTitle)
-                                            .font(.caption.weight(isSelected ? .bold : .medium))
-                                            .foregroundStyle(isSelected ? .white : .white.opacity(0.68))
-                                            .lineLimit(1)
-                                    }
-                                    .frame(width: 90)
-                                }
-                                .buttonStyle(.plain)
-                            }
-                        }
-                        .padding(.vertical, 2)
-                    } else {
-                        LazyHStack(spacing: 8) {
-                            ForEach(seasons, id: \.self) { season in
-                                let isSelected = selectedSeason == season
-                                let seasonTitle = season == 0 ? "Specials" : "Season \(season)"
-                                Button {
-                                    XOHaptics.selection()
-                                    withAnimation(.easeInOut(duration: 0.2)) {
-                                        selectedSeason = season
-                                    }
-                                } label: {
-                                    Text(seasonTitle)
-                                        .font(.subheadline.weight(isSelected ? .bold : .medium))
-                                        .foregroundStyle(isSelected ? .white : .white.opacity(0.68))
-                                        .fixedSize(horizontal: true, vertical: false)
-                                        .padding(.horizontal, 14)
-                                        .padding(.vertical, 8)
-                                        .background(
-                                            isSelected ? pageAccent.opacity(0.28) : Color.white.opacity(0.08),
-                                            in: Capsule()
-                                        )
-                                        .overlay(
-                                            Capsule().strokeBorder(
-                                                isSelected ? pageAccent.opacity(0.75) : Color.white.opacity(0.12),
-                                                lineWidth: isSelected ? 1 : 0.6
-                                            )
-                                        )
-                                }
-                                .buttonStyle(.plain)
-                            }
-                        }
-                        .padding(.vertical, 2)
+                Button {
+                    XOHaptics.selection()
+                    withAnimation(.spring(response: 0.28, dampingFraction: 0.84)) {
+                        store.seasonsDisplayPosters.toggle()
                     }
+                } label: {
+                    Text(store.seasonsDisplayPosters ? "Posters" : "Text")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.white.opacity(0.92))
+                        .padding(.horizontal, 11)
+                        .padding(.vertical, 5)
+                        .background(Color.white.opacity(0.12), in: Capsule())
+                        .overlay(Capsule().strokeBorder(Color.white.opacity(0.18), lineWidth: 0.6))
                 }
+                .buttonStyle(.plain)
+                .padding(.trailing, 4)
             }
 
-            if store.episodeCardStyleRaw == "Horizontal" {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 12) {
-                        ForEach(episodesForSelectedSeason) { ep in
-                            Button {
-                                streamTarget = StreamTarget(
-                                    streamId: ep.id,
-                                    title: "\(activeMeta.name) · S\(ep.seasonNumber)E\(ep.episodeNumber)",
-                                    season: ep.seasonNumber,
-                                    episode: ep.episodeNumber
-                                )
-                            } label: {
-                                horizontalEpisodeCard(ep)
-                            }
-                            .buttonStyle(.plain)
-                        }
+            Menu {
+                ForEach(seasons, id: \.self) { season in
+                    Button(season == 0 ? "Specials" : "Season \(season)") {
+                        selectedSeason = season
                     }
                 }
+            } label: {
+                Label(selectedSeason == 0 ? "Specials" : "Season \(selectedSeason)", systemImage: "chevron.down")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(pageAccent)
+            }
+
+            Menu {
+                Button {
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    store.markSeasonWatched(episodesForSelectedSeason, meta: activeMeta, watched: !allSeasonWatched)
+                } label: {
+                    Label(
+                        allSeasonWatched ? "Mark Season \(selectedSeason) Unwatched" : "Mark Season \(selectedSeason) Watched",
+                        systemImage: allSeasonWatched ? "eye.slash" : "checkmark.circle"
+                    )
+                }
+
+                if store.showDownloadButton {
+                    Button {
+                        downloadSelectedSeason()
+                    } label: {
+                        Label("Download Season \(selectedSeason)", systemImage: "arrow.down.circle")
+                    }
+                }
+            } label: {
+                Image(systemName: "ellipsis.circle")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.white.opacity(0.85))
+            }
+            .padding(.leading, 6)
+        }
+    }
+
+    private var seasonSelectorRow: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            if store.seasonsDisplayPosters {
+                LazyHStack(spacing: 10) {
+                    ForEach(seasons, id: \.self) { season in
+                        seasonPosterCard(season)
+                    }
+                }
+                .padding(.vertical, 2)
             } else {
-                LazyVStack(spacing: 12) {
+                LazyHStack(spacing: 8) {
+                    ForEach(seasons, id: \.self) { season in
+                        seasonTextPill(season)
+                    }
+                }
+                .padding(.vertical, 2)
+            }
+        }
+    }
+
+    private func seasonPosterCard(_ season: Int) -> some View {
+        let isSelected = selectedSeason == season
+        let seasonTitle = season == 0 ? "Specials" : "Season \(season)"
+        let seasonThumb: String? = (details?.videos ?? [])
+            .first(where: { $0.seasonNumber == season && ($0.thumbnail?.isEmpty == false) })?.thumbnail
+            ?? details?.poster
+            ?? preview.poster
+            ?? details?.background
+        return Button {
+            XOHaptics.selection()
+            withAnimation(.easeInOut(duration: 0.2)) {
+                selectedSeason = season
+            }
+        } label: {
+            VStack(spacing: 6) {
+                AsyncImage(url: URL(string: seasonThumb ?? "")) { phase in
+                    switch phase {
+                    case .success(let img):
+                        img.resizable().scaledToFill()
+                    default:
+                        Rectangle().fill(store.theme.card)
+                    }
+                }
+                .frame(width: 90, height: 128)
+                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .strokeBorder(
+                            isSelected ? pageAccent : Color.white.opacity(0.14),
+                            lineWidth: isSelected ? 2.2 : 0.7
+                        )
+                )
+                .opacity(isSelected ? 1.0 : 0.72)
+
+                Text(seasonTitle)
+                    .font(.caption.weight(isSelected ? .bold : .medium))
+                    .foregroundStyle(isSelected ? .white : .white.opacity(0.68))
+                    .lineLimit(1)
+            }
+            .frame(width: 90)
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func seasonTextPill(_ season: Int) -> some View {
+        let isSelected = selectedSeason == season
+        let seasonTitle = season == 0 ? "Specials" : "Season \(season)"
+        return Button {
+            XOHaptics.selection()
+            withAnimation(.easeInOut(duration: 0.2)) {
+                selectedSeason = season
+            }
+        } label: {
+            Text(seasonTitle)
+                .font(.subheadline.weight(isSelected ? .bold : .medium))
+                .foregroundStyle(isSelected ? .white : .white.opacity(0.68))
+                .fixedSize(horizontal: true, vertical: false)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 8)
+                .background(
+                    isSelected ? pageAccent.opacity(0.28) : Color.white.opacity(0.08),
+                    in: Capsule()
+                )
+                .overlay(
+                    Capsule().strokeBorder(
+                        isSelected ? pageAccent.opacity(0.75) : Color.white.opacity(0.12),
+                        lineWidth: isSelected ? 1 : 0.6
+                    )
+                )
+        }
+        .buttonStyle(.plain)
+    }
+
+    @ViewBuilder
+    private var episodesListContent: some View {
+        if store.episodeCardStyleRaw == "Horizontal" {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 12) {
                     ForEach(episodesForSelectedSeason) { ep in
                         Button {
                             streamTarget = StreamTarget(
@@ -1262,10 +1267,26 @@ struct DetailsView: View {
                                 episode: ep.episodeNumber
                             )
                         } label: {
-                            episodeRow(ep)
+                            horizontalEpisodeCard(ep)
                         }
                         .buttonStyle(.plain)
                     }
+                }
+            }
+        } else {
+            LazyVStack(spacing: 12) {
+                ForEach(episodesForSelectedSeason) { ep in
+                    Button {
+                        streamTarget = StreamTarget(
+                            streamId: ep.id,
+                            title: "\(activeMeta.name) · S\(ep.seasonNumber)E\(ep.episodeNumber)",
+                            season: ep.seasonNumber,
+                            episode: ep.episodeNumber
+                        )
+                    } label: {
+                        episodeRow(ep)
+                    }
+                    .buttonStyle(.plain)
                 }
             }
         }

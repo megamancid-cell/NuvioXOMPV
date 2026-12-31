@@ -1343,746 +1343,784 @@ struct PlayerView: View {
     }
 
     var body: some View {
+        playerBaseContent
+            .onReceive(playbackTick) { _ in
+                controller.pollState()
+                preloadNextEpisodeIfNeeded()
+                if store.skipIntroEnabled,
+                   let seg = activeSkipSegment,
+                   seg.autoSkip,
+                   !autoSkippedIds.contains(seg.id) {
+                    autoSkippedIds.insert(seg.id)
+                    controller.seek(to: seg.endSeconds)
+                    showTempSubtitlesNotice("Skipped \(seg.label)")
+                }
+                if let deadline = sleepDeadline, Date() >= deadline {
+                    sleepDeadline = nil
+                    sleepTimerMinutes = nil
+                    if controller.isPlaying {
+                        controller.togglePlayPause()
+                    }
+                }
+            }
+            .onChange(of: session.episode) { oldEp, newEp in
+                guard oldEp != newEp, newEp != nil else { return }
+                sessionEpisodesWatched += 1
+                if store.bingeBreakThreshold > 0 && sessionEpisodesWatched >= store.bingeBreakThreshold {
+                    withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) {
+                        showBingeBreakBanner = true
+                    }
+                }
+            }
+            .onChange(of: controller.playbackRate) { _, newRate in
+                if let meta = session.meta {
+                    store.savePlaybackPreference(for: meta, speed: Double(newRate))
+                }
+            }
+            .onChange(of: controller.subtitleSyncOffset) { _, newOffset in
+                if let meta = session.meta {
+                    store.savePlaybackPreference(for: meta, subtitleDelayMs: Int((newOffset * 1000).rounded()))
+                }
+            }
+            .overlay(alignment: .top) {
+                if showBingeBreakBanner {
+                    bingeBreakBannerOverlay
+                }
+            }
+            .overlay {
+                if store.midnightDimmerAmount > 0.01 {
+                    Color.black.opacity(store.midnightDimmerAmount)
+                        .ignoresSafeArea()
+                        .allowsHitTesting(false)
+                }
+            }
+            .overlay {
+                if store.ambilightGlowEnabled {
+                    ambilightEdgeGlowOverlay
+                        .ignoresSafeArea()
+                        .allowsHitTesting(false)
+                }
+            }
+            .overlay {
+                if store.theaterModeEnabled {
+                    RadialGradient(
+                        colors: [.clear, .clear, .black.opacity(0.62)],
+                        center: .center,
+                        startRadius: 120,
+                        endRadius: 520
+                    )
+                    .ignoresSafeArea()
+                    .allowsHitTesting(false)
+                }
+            }
+            .sheet(isPresented: $showXRaySheet) {
+                xRayExperienceSheet
+                    .presentationDetents([.medium, .large])
+                    .presentationDragIndicator(.visible)
+            }
+            .onAppear(perform: handlePlayerAppear)
+            .onChange(of: store.nightModeRaw) { _, _ in
+                controller.setVolume(store.nightMode.volumeMultiplier)
+            }
+            .focusable()
+            .onKeyPress(.space) {
+                guard !isControlsLocked, activePanel == .none else { return .ignored }
+                controller.togglePlayPause()
+                scheduleAutoHide()
+                return .handled
+            }
+            .onKeyPress(.leftArrow) {
+                guard !isControlsLocked, activePanel == .none else { return .ignored }
+                let step = Double(max(5, store.seekStepSeconds))
+                performSeek(by: -step)
+                return .handled
+            }
+            .onKeyPress(.rightArrow) {
+                guard !isControlsLocked, activePanel == .none else { return .ignored }
+                let step = Double(max(5, store.seekStepSeconds))
+                performSeek(by: step)
+                return .handled
+            }
+            .onKeyPress(.upArrow) {
+                guard !isControlsLocked, activePanel == .none else { return .ignored }
+                let nextVol = min(1.0, (controller.player?.volume ?? store.nightMode.volumeMultiplier) + 0.1)
+                controller.setVolume(nextVol)
+                showHudMeter(icon: "speaker.wave.2.fill", value: Double(nextVol))
+                return .handled
+            }
+            .onKeyPress(.downArrow) {
+                guard !isControlsLocked, activePanel == .none else { return .ignored }
+                let nextVol = max(0.0, (controller.player?.volume ?? store.nightMode.volumeMultiplier) - 0.1)
+                controller.setVolume(nextVol)
+                showHudMeter(icon: "speaker.wave.1.fill", value: Double(nextVol))
+                return .handled
+            }
+            .onKeyPress(.escape) {
+                guard !isControlsLocked else { return .ignored }
+                if activePanel != .none {
+                    activePanel = .none
+                } else {
+                    saveProgress()
+                    controller.stopAndReleasePlayer()
+                    store.activeSession = nil
+                    store.isMiniPlayerPlaying = false
+                    store.isPlayerPresented = false
+                    dismiss()
+                }
+                return .handled
+            }
+            .onChange(of: store.subtitleStripSDH) { _, newValue in
+                controller.stripSDH = newValue
+            }
+            .onChange(of: controller.playbackError) { _, newErr in
+                if newErr != nil, !useWebFallback, !session.headers.isEmpty {
+                    controller.stopAndReleasePlayer()
+                    useWebFallback = true
+                }
+            }
+            .onReceive(NotificationCenter.default.publisher(for: playerPictureInPictureDidStartNotification)) { _ in
+                guard UIApplication.shared.applicationState == .active,
+                      let mpv = controller.mpvController,
+                      store.isPlayerPresented else { return }
+                _ = PlayerPictureInPictureParking.shared.park(player: mpv, sessionId: session.id)
+                saveProgress()
+                store.isMiniPlayerPlaying = true
+                store.isPlayerPresented = false
+            }
+            .onDisappear(perform: handlePlayerDisappear)
+    }
+
+    private var playerBaseContent: some View {
         ZStack {
             Color.black.ignoresSafeArea()
-
-            if useWebFallback,
-               let activeURL = (allURLs.indices.contains(controller.currentURLIndex) ? allURLs[controller.currentURLIndex] : allURLs.first) {
-                WebFallbackPlayerView(streamURL: activeURL, headers: session.headers)
-                    .ignoresSafeArea()
-                    .saturation(store.eyeFilter == .monochrome ? 0 : 1)
-            } else if let mpv = controller.mpvController {
-                MPVPlayerRepresentable(controller: mpv, resizeMode: videoGravity.mpvResizeMode)
-                    .ignoresSafeArea()
-                    .saturation(store.eyeFilter == .monochrome ? 0 : 1)
-            } else if let player = controller.player {
-                AVPlayerRepresentable(
-                    player: player,
-                    videoGravity: videoGravity.avGravity,
-                    onPiPReady: { toggleAction in
-                        controller.requestPiPToggle = toggleAction
-                    },
-                    onPiPStateChanged: { active in
-                        controller.isPiPActive = active
-                    }
-                )
-                    .ignoresSafeArea()
-                    .saturation(store.eyeFilter == .monochrome ? 0 : 1)
-            }
-
-            if let playbackError = controller.playbackError, !useWebFallback {
-                let activeStreamURL = allURLs.indices.contains(controller.currentURLIndex) ? allURLs[controller.currentURLIndex] : allURLs.first
-                VStack(spacing: 14) {
-                    Image(systemName: "exclamationmark.triangle.fill")
-                        .font(.largeTitle)
-                        .foregroundStyle(store.theme.accent)
-                    Text("Stream Could Not Play")
-                        .font(.headline)
-                        .foregroundStyle(.white)
-                    Text(playbackError)
-                        .font(.caption)
-                        .foregroundStyle(.white.opacity(0.75))
-                        .multilineTextAlignment(.center)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .padding(.horizontal, 6)
-
-                    VStack(spacing: 10) {
-                        if allURLs.count > 1 {
-                            Button {
-                                store.markStreamHostUnhealthy(activeStreamURL?.host)
-                                let next = (controller.currentURLIndex + 1) % allURLs.count
-                                useWebFallback = false
-                                controller.loadStream(at: next)
-                            } label: {
-                                Label("Try Next Stream", systemImage: "arrow.right.circle.fill")
-                                    .font(.subheadline.weight(.semibold))
-                                    .lineLimit(1)
-                                    .minimumScaleFactor(0.85)
-                                    .frame(maxWidth: .infinity)
-                                    .padding(.vertical, 4)
-                            }
-                            .buttonStyle(.borderedProminent)
-                            .tint(store.theme.accent)
-                        }
-
-                        HStack(spacing: 10) {
-                            Button {
-                                useWebFallback = false
-                                controller.loadStream(at: controller.currentURLIndex)
-                            } label: {
-                                Label("Retry", systemImage: "arrow.clockwise")
-                                    .font(.subheadline.weight(.semibold))
-                                    .lineLimit(1)
-                                    .minimumScaleFactor(0.85)
-                                    .frame(maxWidth: .infinity)
-                                    .padding(.vertical, 4)
-                            }
-                            .buttonStyle(.bordered)
-                            .tint(.white)
-
-                            Button {
-                                controller.stopAndReleasePlayer()
-                                controller.playbackError = nil
-                                useWebFallback = true
-                            } label: {
-                                Label("Web Player", systemImage: "globe")
-                                    .font(.subheadline.weight(.semibold))
-                                    .lineLimit(1)
-                                    .minimumScaleFactor(0.85)
-                                    .frame(maxWidth: .infinity)
-                                    .padding(.vertical, 4)
-                            }
-                            .buttonStyle(.borderedProminent)
-                            .tint(store.theme.accent)
-                        }
-
-                        if let streamURL = activeStreamURL {
-                            Button {
-                                openInExternalPlayer(streamURL)
-                            } label: {
-                                Label("Open in \(store.externalPlayerIdRaw)", systemImage: "arrow.up.forward.app")
-                                    .font(.subheadline.weight(.medium))
-                                    .lineLimit(1)
-                                    .minimumScaleFactor(0.85)
-                                    .frame(maxWidth: .infinity)
-                                    .padding(.vertical, 4)
-                            }
-                            .buttonStyle(.bordered)
-                            .tint(.white.opacity(0.9))
-                        }
-                    }
-                }
-                .padding(20)
-                .frame(maxWidth: 340)
-                .xoLiquidGlass(enabled: true, style: store.glassStyle, cornerRadius: 20)
-                .padding(.horizontal, 24)
-                .zIndex(10)
-            } else if controller.isBuffering {
-                ProgressView("Loading stream…")
-                    .tint(.white)
-                    .foregroundStyle(.white)
-                    .padding(16)
-                    .xoLiquidGlass(enabled: store.playerGlassControls, style: store.glassStyle, cornerRadius: 16)
-            }
-
+            playerSurfaceLayer
+            playerStatusOverlay
             eyeFilterOverlay
                 .allowsHitTesting(false)
+            externalSubtitleOverlay
+            playerGestureLayer
+            playerTransientBadgesOverlay
+            pauseInfoOverlay
+            playerControlsAndCardsOverlay
+        }
+    }
 
-            // Live Rendered External Subtitles Overlay
-            if let cueText = controller.activeSubtitleCueText, !cueText.isEmpty {
-                VStack {
-                    Spacer()
-                    Text(cueText)
-                        .font(.system(size: store.subtitleSize, weight: store.subtitleBold ? .bold : .medium))
-                        .foregroundStyle(.white)
-                        .multilineTextAlignment(.center)
-                        .padding(.horizontal, store.subtitleBgPerLine ? 10 : 16)
-                        .padding(.vertical, 5)
-                        .background(
-                            Color.black.opacity(store.subtitleBgOpacity),
-                            in: RoundedRectangle(cornerRadius: 6, style: .continuous)
-                        )
-                        .shadow(color: store.subtitleShadow ? .black.opacity(0.9) : .clear, radius: store.subtitleOutlineBlur ? 4 : 1.5, y: 1)
-                        .shadow(
-                            color: store.ambientSubtitleGlow ? (ambilightBottomColor == .clear ? store.theme.accent : ambilightBottomColor).opacity(0.55) : .clear,
-                            radius: store.ambientSubtitleGlow ? 12 : 0,
-                            y: 0
-                        )
-                        .padding(.horizontal, 24)
-                        .padding(.bottom, showControls ? 145 : CGFloat(store.subtitleBottomOffset) + 24)
+    @ViewBuilder
+    private var playerSurfaceLayer: some View {
+        if useWebFallback,
+           let activeURL = (allURLs.indices.contains(controller.currentURLIndex) ? allURLs[controller.currentURLIndex] : allURLs.first) {
+            WebFallbackPlayerView(streamURL: activeURL, headers: session.headers)
+                .ignoresSafeArea()
+                .saturation(store.eyeFilter == .monochrome ? 0 : 1)
+        } else if let mpv = controller.mpvController {
+            MPVPlayerRepresentable(controller: mpv, resizeMode: videoGravity.mpvResizeMode)
+                .ignoresSafeArea()
+                .saturation(store.eyeFilter == .monochrome ? 0 : 1)
+        } else if let player = controller.player {
+            AVPlayerRepresentable(
+                player: player,
+                videoGravity: videoGravity.avGravity,
+                onPiPReady: { toggleAction in
+                    controller.requestPiPToggle = toggleAction
+                },
+                onPiPStateChanged: { active in
+                    controller.isPiPActive = active
                 }
-                .allowsHitTesting(false)
-            }
+            )
+            .ignoresSafeArea()
+            .saturation(store.eyeFilter == .monochrome ? 0 : 1)
+        }
+    }
 
-            // Tap, Double-Tap Seek, Hold-to-Speed & Axis-Locked Swipe Gestures
-            GeometryReader { geo in
-                Color.clear
-                    .contentShape(Rectangle())
-                    .onTapGesture(count: 2) { location in
-                        guard !isControlsLocked else { return }
-                        let step = Double(store.seekStepSeconds)
-                        let isLeft = location.x < geo.size.width * 0.45
-                        let delta = isLeft ? -step : step
-                        performSeek(by: delta)
-                        withAnimation(.easeOut(duration: 0.15)) {
-                            doubleTapSeekText = isLeft ? "-\(store.seekStepSeconds)s" : "+\(store.seekStepSeconds)s"
+    @ViewBuilder
+    private var playerStatusOverlay: some View {
+        if let playbackError = controller.playbackError, !useWebFallback {
+            let activeStreamURL = allURLs.indices.contains(controller.currentURLIndex) ? allURLs[controller.currentURLIndex] : allURLs.first
+            VStack(spacing: 14) {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .font(.largeTitle)
+                    .foregroundStyle(store.theme.accent)
+                Text("Stream Could Not Play")
+                    .font(.headline)
+                    .foregroundStyle(.white)
+                Text(playbackError)
+                    .font(.caption)
+                    .foregroundStyle(.white.opacity(0.75))
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, 6)
+
+                VStack(spacing: 10) {
+                    if allURLs.count > 1 {
+                        Button {
+                            store.markStreamHostUnhealthy(activeStreamURL?.host)
+                            let next = (controller.currentURLIndex + 1) % allURLs.count
+                            useWebFallback = false
+                            controller.loadStream(at: next)
+                        } label: {
+                            Label("Try Next Stream", systemImage: "arrow.right.circle.fill")
+                                .font(.subheadline.weight(.semibold))
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.85)
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 4)
                         }
-                        Task { @MainActor in
-                            try? await Task.sleep(nanoseconds: 700_000_000)
-                            withAnimation(.easeIn(duration: 0.2)) {
-                                doubleTapSeekText = nil
-                            }
+                        .buttonStyle(.borderedProminent)
+                        .tint(store.theme.accent)
+                    }
+
+                    HStack(spacing: 10) {
+                        Button {
+                            useWebFallback = false
+                            controller.loadStream(at: controller.currentURLIndex)
+                        } label: {
+                            Label("Retry", systemImage: "arrow.clockwise")
+                                .font(.subheadline.weight(.semibold))
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.85)
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 4)
+                        }
+                        .buttonStyle(.bordered)
+                        .tint(.white)
+
+                        Button {
+                            controller.stopAndReleasePlayer()
+                            controller.playbackError = nil
+                            useWebFallback = true
+                        } label: {
+                            Label("Web Player", systemImage: "globe")
+                                .font(.subheadline.weight(.semibold))
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.85)
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 4)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .tint(store.theme.accent)
+                    }
+
+                    if let streamURL = activeStreamURL {
+                        Button {
+                            openInExternalPlayer(streamURL)
+                        } label: {
+                            Label("Open in \(store.externalPlayerIdRaw)", systemImage: "arrow.up.forward.app")
+                                .font(.subheadline.weight(.medium))
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.85)
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 4)
+                        }
+                        .buttonStyle(.bordered)
+                        .tint(.white.opacity(0.9))
+                    }
+                }
+            }
+            .padding(20)
+            .frame(maxWidth: 340)
+            .xoLiquidGlass(enabled: true, style: store.glassStyle, cornerRadius: 20)
+            .padding(.horizontal, 24)
+            .zIndex(10)
+        } else if controller.isBuffering {
+            ProgressView("Loading stream…")
+                .tint(.white)
+                .foregroundStyle(.white)
+                .padding(16)
+                .xoLiquidGlass(enabled: store.playerGlassControls, style: store.glassStyle, cornerRadius: 16)
+        }
+    }
+
+    @ViewBuilder
+    private var externalSubtitleOverlay: some View {
+        if let cueText = controller.activeSubtitleCueText, !cueText.isEmpty {
+            VStack {
+                Spacer()
+                Text(cueText)
+                    .font(.system(size: store.subtitleSize, weight: store.subtitleBold ? .bold : .medium))
+                    .foregroundStyle(.white)
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal, store.subtitleBgPerLine ? 10 : 16)
+                    .padding(.vertical, 5)
+                    .background(
+                        Color.black.opacity(store.subtitleBgOpacity),
+                        in: RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    )
+                    .shadow(color: store.subtitleShadow ? .black.opacity(0.9) : .clear, radius: store.subtitleOutlineBlur ? 4 : 1.5, y: 1)
+                    .shadow(
+                        color: store.ambientSubtitleGlow ? (ambilightBottomColor == .clear ? store.theme.accent : ambilightBottomColor).opacity(0.55) : .clear,
+                        radius: store.ambientSubtitleGlow ? 12 : 0,
+                        y: 0
+                    )
+                    .padding(.horizontal, 24)
+                    .padding(.bottom, showControls ? 145 : CGFloat(store.subtitleBottomOffset) + 24)
+            }
+            .allowsHitTesting(false)
+        }
+    }
+
+    private var playerGestureLayer: some View {
+        GeometryReader { geo in
+            Color.clear
+                .contentShape(Rectangle())
+                .onTapGesture(count: 2) { location in
+                    guard !isControlsLocked else { return }
+                    let step = Double(store.seekStepSeconds)
+                    let isLeft = location.x < geo.size.width * 0.45
+                    let delta = isLeft ? -step : step
+                    performSeek(by: delta)
+                    withAnimation(.easeOut(duration: 0.15)) {
+                        doubleTapSeekText = isLeft ? "-\(store.seekStepSeconds)s" : "+\(store.seekStepSeconds)s"
+                    }
+                    Task { @MainActor in
+                        try? await Task.sleep(nanoseconds: 700_000_000)
+                        withAnimation(.easeIn(duration: 0.2)) {
+                            doubleTapSeekText = nil
                         }
                     }
-                    .onTapGesture(count: 1) {
-                        if isControlsLocked {
-                            withAnimation(.easeInOut(duration: 0.2)) {
-                                showControls.toggle()
-                            }
-                            scheduleAutoHide()
-                            return
-                        }
+                }
+                .onTapGesture(count: 1) {
+                    if isControlsLocked {
                         withAnimation(.easeInOut(duration: 0.2)) {
-                            if activePanel != .none {
-                                activePanel = .none
-                            } else if showInfoOverlay {
-                                showInfoOverlay = false
-                            } else {
-                                showControls.toggle()
-                            }
+                            showControls.toggle()
                         }
                         scheduleAutoHide()
+                        return
                     }
-                    .onLongPressGesture(minimumDuration: 0.35, pressing: { pressing in
-                        guard store.holdToSpeedEnabled, !isControlsLocked else { return }
-                        if pressing {
-                            holdSpeedTask?.cancel()
-                            holdSpeedTask = Task { @MainActor in
-                                try? await Task.sleep(nanoseconds: 350_000_000)
-                                guard !Task.isCancelled, dragAxis == nil, controller.isPlaying else { return }
-                                isHoldSpeedActive = true
-                                controller.player?.rate = Float(store.holdToSpeedValue)
-                            }
+                    withAnimation(.easeInOut(duration: 0.2)) {
+                        if activePanel != .none {
+                            activePanel = .none
+                        } else if showInfoOverlay {
+                            showInfoOverlay = false
                         } else {
-                            holdSpeedTask?.cancel()
-                            if isHoldSpeedActive {
-                                isHoldSpeedActive = false
-                                if controller.isPlaying {
-                                    controller.player?.rate = controller.playbackRate
-                                }
+                            showControls.toggle()
+                        }
+                    }
+                    scheduleAutoHide()
+                }
+                .onLongPressGesture(minimumDuration: 0.35, pressing: { pressing in
+                    guard store.holdToSpeedEnabled, !isControlsLocked else { return }
+                    if pressing {
+                        holdSpeedTask?.cancel()
+                        holdSpeedTask = Task { @MainActor in
+                            try? await Task.sleep(nanoseconds: 350_000_000)
+                            guard !Task.isCancelled, dragAxis == nil, controller.isPlaying else { return }
+                            isHoldSpeedActive = true
+                            controller.player?.rate = Float(store.holdToSpeedValue)
+                        }
+                    } else {
+                        holdSpeedTask?.cancel()
+                        if isHoldSpeedActive {
+                            isHoldSpeedActive = false
+                            if controller.isPlaying {
+                                controller.player?.rate = controller.playbackRate
                             }
                         }
-                    }, perform: {})
-                    .gesture(
-                        DragGesture(minimumDistance: 22)
-                            .onChanged { value in
-                                guard !isControlsLocked else { return }
-                                holdSpeedTask?.cancel()
-                                if dragAxis == nil {
-                                    if abs(value.translation.width) > abs(value.translation.height) {
-                                        if store.swipeToSeek {
-                                            dragAxis = .horizontal
-                                        }
-                                    } else if store.touchGesturesEnabled {
-                                        if value.startLocation.x < geo.size.width * 0.5 {
-                                            dragAxis = .brightness
-                                            dragStartValue = Double(currentScreenBrightness())
-                                        } else {
-                                            dragAxis = .volume
-                                            dragStartValue = Double(controller.player?.volume ?? store.nightMode.volumeMultiplier)
-                                        }
+                    }
+                }, perform: {})
+                .gesture(
+                    DragGesture(minimumDistance: 22)
+                        .onChanged { value in
+                            guard !isControlsLocked else { return }
+                            holdSpeedTask?.cancel()
+                            if dragAxis == nil {
+                                if abs(value.translation.width) > abs(value.translation.height) {
+                                    if store.swipeToSeek {
+                                        dragAxis = .horizontal
+                                    }
+                                } else if store.touchGesturesEnabled {
+                                    if value.startLocation.x < geo.size.width * 0.5 {
+                                        dragAxis = .brightness
+                                        dragStartValue = Double(currentScreenBrightness())
+                                    } else {
+                                        dragAxis = .volume
+                                        dragStartValue = Double(controller.player?.volume ?? store.nightMode.volumeMultiplier)
                                     }
                                 }
-
-                                switch dragAxis {
-                                case .horizontal:
-                                    swipeSeekDelta = Double(value.translation.width / 6.0)
-                                case .brightness:
-                                    let delta = -Double(value.translation.height) / max(geo.size.height * 0.65, 180)
-                                    let next = min(max(dragStartValue + delta, 0.02), 1.0)
-                                    setScreenBrightness(CGFloat(next))
-                                    showHudMeter(icon: "sun.max.fill", value: next)
-                                case .volume:
-                                    let delta = -Double(value.translation.height) / max(geo.size.height * 0.65, 180)
-                                    let next = min(max(dragStartValue + delta, 0.0), 1.0)
-                                    controller.setVolume(Float(next))
-                                    showHudMeter(icon: next < 0.02 ? "speaker.slash.fill" : "speaker.wave.2.fill", value: next)
-                                case .none:
-                                    break
-                                }
                             }
-                            .onEnded { _ in
-                                if dragAxis == .horizontal, let delta = swipeSeekDelta {
-                                    performSeek(by: delta)
-                                }
-                                dragAxis = nil
-                                swipeSeekDelta = nil
-                                scheduleAutoHide()
+
+                            switch dragAxis {
+                            case .horizontal:
+                                swipeSeekDelta = Double(value.translation.width / 6.0)
+                            case .brightness:
+                                let delta = -Double(value.translation.height) / max(geo.size.height * 0.65, 180)
+                                let next = min(max(dragStartValue + delta, 0.02), 1.0)
+                                setScreenBrightness(CGFloat(next))
+                                showHudMeter(icon: "sun.max.fill", value: next)
+                            case .volume:
+                                let delta = -Double(value.translation.height) / max(geo.size.height * 0.65, 180)
+                                let next = min(max(dragStartValue + delta, 0.0), 1.0)
+                                controller.setVolume(Float(next))
+                                showHudMeter(icon: next < 0.02 ? "speaker.slash.fill" : "speaker.wave.2.fill", value: next)
+                            case .none:
+                                break
                             }
-                    )
-            }
-
-            if isHoldSpeedActive {
-                VStack {
-                    HStack(spacing: 6) {
-                        Image(systemName: "forward.fill")
-                        Text(String(format: "%gx Speed", store.holdToSpeedValue))
-                            .font(.caption.weight(.bold))
-                    }
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 7)
-                    .xoLiquidGlass(enabled: store.playerGlassControls, style: store.glassStyle, cornerRadius: 99, tint: store.adaptivePlayerGlass ? controller.adaptiveGlassTint : nil)
-                    .padding(.top, 22)
-                    Spacer()
-                }
-                .allowsHitTesting(false)
-                .transition(.opacity)
-            }
-
-            if let icon = hudMeterIcon, let val = hudMeterValue {
-                HStack(spacing: 10) {
-                    Image(systemName: icon)
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(.white)
-                    ProgressView(value: val)
-                        .tint(store.theme.accent)
-                        .frame(width: 110)
-                    Text("\(Int(round(val * 100)))%")
-                        .font(.caption.weight(.bold).monospacedDigit())
-                        .foregroundStyle(.white.opacity(0.9))
-                }
-                .padding(.horizontal, 16)
-                .padding(.vertical, 10)
-                .xoLiquidGlass(enabled: store.playerGlassControls, style: store.glassStyle, cornerRadius: 99, tint: store.adaptivePlayerGlass ? controller.adaptiveGlassTint : nil)
-                .allowsHitTesting(false)
-                .transition(.opacity)
-            }
-
-            if let failover = controller.failoverNotice {
-                VStack {
-                    HStack(spacing: 6) {
-                        Image(systemName: "arrow.triangle.2.circlepath")
-                            .font(.caption.weight(.bold))
-                        Text(failover)
-                            .font(.caption.weight(.semibold))
-                    }
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 8)
-                    .xoLiquidGlass(enabled: store.playerGlassControls, style: store.glassStyle, cornerRadius: 99, tint: store.adaptivePlayerGlass ? controller.adaptiveGlassTint : nil)
-                    .padding(.top, 22)
-                    Spacer()
-                }
-                .allowsHitTesting(false)
-                .transition(.opacity)
-                .task(id: failover) {
-                    try? await Task.sleep(nanoseconds: 3_000_000_000)
-                    if controller.failoverNotice == failover {
-                        controller.failoverNotice = nil
-                    }
-                }
-            }
-
-            if let notice = tempSubtitleNotice {
-                VStack {
-                    Spacer()
-                    Text(notice)
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 6)
-                        .xoLiquidGlass(enabled: store.playerGlassControls, style: store.glassStyle, cornerRadius: 99, tint: store.adaptivePlayerGlass ? controller.adaptiveGlassTint : nil)
-                        .padding(.bottom, 120)
-                }
-                .allowsHitTesting(false)
-                .transition(.opacity)
-            }
-
-            if store.pauseOverlayEnabled && !controller.isPlaying && !showControls && !isControlsLocked && !controller.isBuffering && controller.playbackError == nil {
-                ZStack(alignment: .bottomLeading) {
-                    LinearGradient(
-                        colors: [Color.black.opacity(0.20), Color.black.opacity(0.55), Color.black.opacity(0.88)],
-                        startPoint: .top,
-                        endPoint: .bottom
-                    )
-                    .ignoresSafeArea()
-
-                    VStack(alignment: .leading, spacing: 10) {
-                        Text("You're watching")
-                            .font(.subheadline.weight(.medium))
-                            .foregroundStyle(.white.opacity(0.78))
-
-                        if let logo = resolvedSessionLogoURL {
-                            AsyncImage(url: logo) { phase in
-                                if case .success(let img) = phase {
-                                    img.resizable()
-                                        .scaledToFit()
-                                        .frame(maxWidth: 260, maxHeight: 92, alignment: .leading)
-                                } else {
-                                    Text(session.meta?.name ?? session.title)
-                                        .font(.system(size: 32, weight: .heavy))
-                                        .foregroundStyle(.white)
-                                        .lineLimit(2)
-                                }
+                        }
+                        .onEnded { _ in
+                            if dragAxis == .horizontal, let delta = swipeSeekDelta {
+                                performSeek(by: delta)
                             }
-                        } else {
-                            Text(session.meta?.name ?? session.title)
-                                .font(.system(size: 32, weight: .heavy))
-                                .foregroundStyle(.white)
-                                .lineLimit(2)
+                            dragAxis = nil
+                            swipeSeekDelta = nil
+                            scheduleAutoHide()
                         }
+                )
+        }
+    }
 
-                        if let s = session.season, let e = session.episode {
-                            Text("S\(s) E\(e)")
-                                .font(.subheadline.weight(.semibold))
-                                .foregroundStyle(.white.opacity(0.82))
-                        }
-
-                        if let epTitle = session.episodeTitle, !epTitle.isEmpty {
-                            Text(epTitle)
-                                .font(.title2.weight(.bold))
-                                .foregroundStyle(.white)
-                                .lineLimit(2)
-                        } else if let sub = session.subtitle, !sub.isEmpty {
-                            Text(sub)
-                                .font(.title3.weight(.bold))
-                                .foregroundStyle(.white)
-                                .lineLimit(2)
-                        }
-
-                        if let overview = session.episodeOverview ?? session.meta?.description, !overview.isEmpty {
-                            Text(overview)
-                                .font(.subheadline)
-                                .foregroundStyle(.white.opacity(0.76))
-                                .lineLimit(3)
-                                .frame(maxWidth: 420, alignment: .leading)
-                        }
-                    }
-                    .padding(.horizontal, 24)
-                    .padding(.bottom, 42)
-                }
-                .allowsHitTesting(false)
-                .transition(.opacity)
-            }
-
-            if let seekBadge = doubleTapSeekText {
+    @ViewBuilder
+    private var playerTransientBadgesOverlay: some View {
+        let tint: Color? = store.adaptivePlayerGlass ? controller.adaptiveGlassTint : nil
+        if isHoldSpeedActive {
+            VStack {
                 HStack(spacing: 6) {
-                    Image(systemName: seekBadge.hasPrefix("-") ? "gobackward.\(store.seekStepSeconds)" : "goforward.\(store.seekStepSeconds)")
-                    Text(seekBadge)
-                        .font(.headline.monospacedDigit())
+                    Image(systemName: "forward.fill")
+                    Text(String(format: "%gx Speed", store.holdToSpeedValue))
+                        .font(.caption.weight(.bold))
                 }
                 .foregroundStyle(.white)
-                .padding(.horizontal, 16)
-                .padding(.vertical, 10)
-                .xoLiquidGlass(enabled: store.playerGlassControls, style: store.glassStyle, cornerRadius: 99, tint: store.adaptivePlayerGlass ? controller.adaptiveGlassTint : nil)
-            }
-
-            if let delta = swipeSeekDelta {
-                HStack(spacing: 6) {
-                    Image(systemName: delta >= 0 ? "goforward.10" : "gobackward.10")
-                    Text(String(format: "%+.0fs", delta))
-                        .font(.headline.monospacedDigit())
-                }
-                .foregroundStyle(.white)
-                .padding(.horizontal, 16)
-                .padding(.vertical, 10)
-                .xoLiquidGlass(enabled: store.playerGlassControls, style: store.glassStyle, cornerRadius: 99, tint: store.adaptivePlayerGlass ? controller.adaptiveGlassTint : nil)
-            }
-
-            if isControlsLocked {
-                if showControls {
-                    VStack {
-                        HStack {
-                            Spacer()
-                            Button {
-                                withAnimation(.snappy) {
-                                    isControlsLocked = false
-                                    showControls = true
-                                }
-                                scheduleAutoHide()
-                            } label: {
-                                Label("Unlock", systemImage: "lock.fill")
-                                    .font(.caption.weight(.bold))
-                                    .foregroundStyle(.white)
-                                    .padding(.horizontal, 14)
-                                    .padding(.vertical, 8)
-                                    .xoLiquidGlass(enabled: store.playerGlassControls, style: store.glassStyle, cornerRadius: 99, tint: store.adaptivePlayerGlass ? controller.adaptiveGlassTint : nil)
-                            }
-                            .padding(.top, 18)
-                            .padding(.trailing, 18)
-                        }
-                        Spacer()
-                    }
-                    .transition(.opacity)
-                }
-            } else if showControls || showInfoOverlay {
-                hudOverlay
-                    .transition(.opacity)
-            }
-
-            if shouldShowUpNextCard, let nextId = resolvedNextVideoId {
-                VStack {
-                    Spacer()
-                    HStack {
-                        Spacer()
-                        upNextCard(nextVideoId: nextId)
-                    }
-                    .padding(.horizontal, 18)
-                    .padding(.bottom, (showControls || showInfoOverlay) ? 158 : 26)
-                }
-                .transition(.move(edge: .trailing).combined(with: .opacity))
-            }
-
-            if shouldShowMovieRecCard, let rec = movieRecommendations.first {
-                VStack {
-                    Spacer()
-                    HStack {
-                        Spacer()
-                        movieRecCard(rec)
-                    }
-                    .padding(.horizontal, 18)
-                    .padding(.bottom, (showControls || showInfoOverlay) ? 158 : 26)
-                }
-                .transition(.move(edge: .trailing).combined(with: .opacity))
-            }
-
-            if store.showSkipButtons,
-               store.skipIntroEnabled,
-               let seg = activeSkipSegment,
-               !shouldShowUpNextCard,
-               !shouldShowMovieRecCard {
-                VStack {
-                    Spacer()
-                    HStack {
-                        Spacer()
-                        skipSegmentPill(seg)
-                    }
-                    .padding(.horizontal, 18)
-                    .padding(.bottom, (showControls || showInfoOverlay) ? 158 : 28)
-                }
-                .transition(.move(edge: .trailing).combined(with: .opacity))
-            }
-        }
-        .onReceive(playbackTick) { _ in
-            controller.pollState()
-            preloadNextEpisodeIfNeeded()
-            if store.skipIntroEnabled,
-               let seg = activeSkipSegment,
-               seg.autoSkip,
-               !autoSkippedIds.contains(seg.id) {
-                autoSkippedIds.insert(seg.id)
-                controller.seek(to: seg.endSeconds)
-                showTempSubtitlesNotice("Skipped \(seg.label)")
-            }
-            if let deadline = sleepDeadline, Date() >= deadline {
-                sleepDeadline = nil
-                sleepTimerMinutes = nil
-                if controller.isPlaying {
-                    controller.togglePlayPause()
-                }
-            }
-        }
-        .onChange(of: session.episode) { oldEp, newEp in
-            guard oldEp != newEp, newEp != nil else { return }
-            sessionEpisodesWatched += 1
-            if store.bingeBreakThreshold > 0 && sessionEpisodesWatched >= store.bingeBreakThreshold {
-                withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) {
-                    showBingeBreakBanner = true
-                }
-            }
-        }
-        .onChange(of: controller.playbackRate) { _, newRate in
-            if let meta = session.meta {
-                store.savePlaybackPreference(for: meta, speed: Double(newRate))
-            }
-        }
-        .onChange(of: controller.subtitleSyncOffset) { _, newOffset in
-            if let meta = session.meta {
-                store.savePlaybackPreference(for: meta, subtitleDelayMs: Int((newOffset * 1000).rounded()))
-            }
-        }
-        .overlay(alignment: .top) {
-            if showBingeBreakBanner {
-                HStack(spacing: 12) {
-                    Image(systemName: "figure.walk")
-                        .font(.subheadline.weight(.bold))
-                        .foregroundStyle(store.theme.accent)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Quick stretch?")
-                            .font(.subheadline.weight(.bold))
-                            .foregroundStyle(.white)
-                        Text("\(sessionEpisodesWatched) episodes in a row.")
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
-                    }
-                    Spacer()
-                    Button("Pause") {
-                        controller.pause()
-                        showBingeBreakBanner = false
-                    }
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 6)
-                    .background(Color.white.opacity(0.14), in: Capsule())
-
-                    Button("Continue") {
-                        sessionEpisodesWatched = 0
-                        showBingeBreakBanner = false
-                    }
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(.black)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 6)
-                    .background(store.theme.accent, in: Capsule())
-                }
                 .padding(.horizontal, 14)
-                .padding(.vertical, 10)
-                .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(Color.white.opacity(0.18), lineWidth: 0.7))
-                .padding(.horizontal, 20)
-                .padding(.top, 56)
-                .transition(.move(edge: .top).combined(with: .opacity))
+                .padding(.vertical, 7)
+                .xoLiquidGlass(enabled: store.playerGlassControls, style: store.glassStyle, cornerRadius: 99, tint: tint)
+                .padding(.top, 22)
+                Spacer()
+            }
+            .allowsHitTesting(false)
+            .transition(.opacity)
+        }
+
+        if let icon = hudMeterIcon, let val = hudMeterValue {
+            HStack(spacing: 10) {
+                Image(systemName: icon)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.white)
+                ProgressView(value: val)
+                    .tint(store.theme.accent)
+                    .frame(width: 110)
+                Text("\(Int(round(val * 100)))%")
+                    .font(.caption.weight(.bold).monospacedDigit())
+                    .foregroundStyle(.white.opacity(0.9))
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 10)
+            .xoLiquidGlass(enabled: store.playerGlassControls, style: store.glassStyle, cornerRadius: 99, tint: tint)
+            .allowsHitTesting(false)
+            .transition(.opacity)
+        }
+
+        if let failover = controller.failoverNotice {
+            VStack {
+                HStack(spacing: 6) {
+                    Image(systemName: "arrow.triangle.2.circlepath")
+                        .font(.caption.weight(.bold))
+                    Text(failover)
+                        .font(.caption.weight(.semibold))
+                }
+                .foregroundStyle(.white)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 8)
+                .xoLiquidGlass(enabled: store.playerGlassControls, style: store.glassStyle, cornerRadius: 99, tint: tint)
+                .padding(.top, 22)
+                Spacer()
+            }
+            .allowsHitTesting(false)
+            .transition(.opacity)
+            .task(id: failover) {
+                try? await Task.sleep(nanoseconds: 3_000_000_000)
+                if controller.failoverNotice == failover {
+                    controller.failoverNotice = nil
+                }
             }
         }
-        .overlay {
-            if store.midnightDimmerAmount > 0.01 {
-                Color.black.opacity(store.midnightDimmerAmount)
-                    .ignoresSafeArea()
-                    .allowsHitTesting(false)
+
+        if let notice = tempSubtitleNotice {
+            VStack {
+                Spacer()
+                Text(notice)
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 6)
+                    .xoLiquidGlass(enabled: store.playerGlassControls, style: store.glassStyle, cornerRadius: 99, tint: tint)
+                    .padding(.bottom, 120)
             }
+            .allowsHitTesting(false)
+            .transition(.opacity)
         }
-        .overlay {
-            if store.ambilightGlowEnabled {
-                ambilightEdgeGlowOverlay
-                    .ignoresSafeArea()
-                    .allowsHitTesting(false)
+
+        if let seekBadge = doubleTapSeekText {
+            HStack(spacing: 6) {
+                Image(systemName: seekBadge.hasPrefix("-") ? "gobackward.\(store.seekStepSeconds)" : "goforward.\(store.seekStepSeconds)")
+                Text(seekBadge)
+                    .font(.headline.monospacedDigit())
             }
+            .foregroundStyle(.white)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 10)
+            .xoLiquidGlass(enabled: store.playerGlassControls, style: store.glassStyle, cornerRadius: 99, tint: tint)
         }
-        .overlay {
-            if store.theaterModeEnabled {
-                RadialGradient(
-                    colors: [.clear, .clear, .black.opacity(0.62)],
-                    center: .center,
-                    startRadius: 120,
-                    endRadius: 520
+
+        if let delta = swipeSeekDelta {
+            HStack(spacing: 6) {
+                Image(systemName: delta >= 0 ? "goforward.10" : "gobackward.10")
+                Text(String(format: "%+.0fs", delta))
+                    .font(.headline.monospacedDigit())
+            }
+            .foregroundStyle(.white)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 10)
+            .xoLiquidGlass(enabled: store.playerGlassControls, style: store.glassStyle, cornerRadius: 99, tint: tint)
+        }
+    }
+
+    @ViewBuilder
+    private var pauseInfoOverlay: some View {
+        if store.pauseOverlayEnabled && !controller.isPlaying && !showControls && !isControlsLocked && !controller.isBuffering && controller.playbackError == nil {
+            ZStack(alignment: .bottomLeading) {
+                LinearGradient(
+                    colors: [Color.black.opacity(0.20), Color.black.opacity(0.55), Color.black.opacity(0.88)],
+                    startPoint: .top,
+                    endPoint: .bottom
                 )
                 .ignoresSafeArea()
-                .allowsHitTesting(false)
-            }
-        }
-        .sheet(isPresented: $showXRaySheet) {
-            xRayExperienceSheet
-                .presentationDetents([.medium, .large])
-                .presentationDragIndicator(.visible)
-        }
-        .onAppear {
-            configureAudioSession()
-            controller.stripSDH = store.subtitleStripSDH
-            if let savedMode = VideoGravityMode.allCases.first(where: { $0.rawValue.caseInsensitiveCompare(store.resizeModeRaw) == .orderedSame }) {
-                videoGravity = savedMode
-            }
-            if let prefAudio = store.preferredAudioTrack(for: session.meta) {
-                selectedAudioTrack = prefAudio
-                controller.preferredAudioTrackName = prefAudio
-            }
-            if let prefSub = store.preferredSubtitleTrack(for: session.meta) {
-                controller.preferredEmbeddedSubtitleName = prefSub
-                if prefSub == "Off" {
-                    selectedSubtitle = "Off"
+
+                VStack(alignment: .leading, spacing: 10) {
+                    Text("You're watching")
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(.white.opacity(0.78))
+
+                    if let logo = resolvedSessionLogoURL {
+                        AsyncImage(url: logo) { phase in
+                            if case .success(let img) = phase {
+                                img.resizable()
+                                    .scaledToFit()
+                                    .frame(maxWidth: 260, maxHeight: 92, alignment: .leading)
+                            } else {
+                                Text(session.meta?.name ?? session.title)
+                                    .font(.system(size: 32, weight: .heavy))
+                                    .foregroundStyle(.white)
+                                    .lineLimit(2)
+                            }
+                        }
+                    } else {
+                        Text(session.meta?.name ?? session.title)
+                            .font(.system(size: 32, weight: .heavy))
+                            .foregroundStyle(.white)
+                            .lineLimit(2)
+                    }
+
+                    if let s = session.season, let e = session.episode {
+                        Text("S\(s) E\(e)")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.white.opacity(0.82))
+                    }
+
+                    if let epTitle = session.episodeTitle, !epTitle.isEmpty {
+                        Text(epTitle)
+                            .font(.title2.weight(.bold))
+                            .foregroundStyle(.white)
+                            .lineLimit(2)
+                    } else if let sub = session.subtitle, !sub.isEmpty {
+                        Text(sub)
+                            .font(.title3.weight(.bold))
+                            .foregroundStyle(.white)
+                            .lineLimit(2)
+                    }
+
+                    if let overview = session.episodeOverview ?? session.meta?.description, !overview.isEmpty {
+                        Text(overview)
+                            .font(.subheadline)
+                            .foregroundStyle(.white.opacity(0.76))
+                            .lineLimit(3)
+                            .frame(maxWidth: 420, alignment: .leading)
+                    }
                 }
+                .padding(.horizontal, 24)
+                .padding(.bottom, 42)
             }
-            if !hasLoadedStream {
-                hasLoadedStream = true
-                if let parked = PlayerPictureInPictureParking.shared.takeParkedIfMatching(sessionId: session.id) {
-                    controller.attachParkedMPV(
-                        parked,
-                        urls: allURLs,
-                        headers: session.headers,
-                        defaultSpeed: store.defaultPlaybackSpeed,
-                        volumeMultiplier: store.nightMode.volumeMultiplier
-                    )
-                    fetchExternalSubtitles()
-                    configureMetadataAndNextEpisode()
-                } else {
-                    controller.load(
-                        urls: allURLs,
-                        headers: session.headers,
-                        resumePosition: session.resumePosition,
-                        defaultSpeed: store.defaultPlaybackSpeed,
-                        volumeMultiplier: store.nightMode.volumeMultiplier
-                    )
-                    fetchExternalSubtitles()
-                    configureMetadataAndNextEpisode()
+            .allowsHitTesting(false)
+            .transition(.opacity)
+        }
+    }
+
+    @ViewBuilder
+    private var playerControlsAndCardsOverlay: some View {
+        let tint: Color? = store.adaptivePlayerGlass ? controller.adaptiveGlassTint : nil
+        if isControlsLocked {
+            if showControls {
+                VStack {
+                    HStack {
+                        Spacer()
+                        Button {
+                            withAnimation(.snappy) {
+                                isControlsLocked = false
+                                showControls = true
+                            }
+                            scheduleAutoHide()
+                        } label: {
+                            Label("Unlock", systemImage: "lock.fill")
+                                .font(.caption.weight(.bold))
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 14)
+                                .padding(.vertical, 8)
+                                .xoLiquidGlass(enabled: store.playerGlassControls, style: store.glassStyle, cornerRadius: 99, tint: tint)
+                        }
+                        .padding(.top, 18)
+                        .padding(.trailing, 18)
+                    }
+                    Spacer()
                 }
-                let motionProfile = store.resolvedMotionSmoothingProfile(isAnime: session.meta?.isAnime == true)
-                controller.mpvController?.setMotionInterpolation(motionProfile.enabled, tscale: motionProfile.tscale)
+                .transition(.opacity)
+            }
+        } else if showControls || showInfoOverlay {
+            hudOverlay
+                .transition(.opacity)
+        }
+
+        if shouldShowUpNextCard, let nextId = resolvedNextVideoId {
+            VStack {
+                Spacer()
+                HStack {
+                    Spacer()
+                    upNextCard(nextVideoId: nextId)
+                }
+                .padding(.horizontal, 18)
+                .padding(.bottom, (showControls || showInfoOverlay) ? 158 : 26)
+            }
+            .transition(.move(edge: .trailing).combined(with: .opacity))
+        }
+
+        if shouldShowMovieRecCard, let rec = movieRecommendations.first {
+            VStack {
+                Spacer()
+                HStack {
+                    Spacer()
+                    movieRecCard(rec)
+                }
+                .padding(.horizontal, 18)
+                .padding(.bottom, (showControls || showInfoOverlay) ? 158 : 26)
+            }
+            .transition(.move(edge: .trailing).combined(with: .opacity))
+        }
+
+        if store.showSkipButtons,
+           store.skipIntroEnabled,
+           let seg = activeSkipSegment,
+           !shouldShowUpNextCard,
+           !shouldShowMovieRecCard {
+            VStack {
+                Spacer()
+                HStack {
+                    Spacer()
+                    skipSegmentPill(seg)
+                }
+                .padding(.horizontal, 18)
+                .padding(.bottom, (showControls || showInfoOverlay) ? 158 : 28)
+            }
+            .transition(.move(edge: .trailing).combined(with: .opacity))
+        }
+    }
+
+    private var bingeBreakBannerOverlay: some View {
+        HStack(spacing: 12) {
+            Image(systemName: "figure.walk")
+                .font(.subheadline.weight(.bold))
+                .foregroundStyle(store.theme.accent)
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Quick stretch?")
+                    .font(.subheadline.weight(.bold))
+                    .foregroundStyle(.white)
+                Text("\(sessionEpisodesWatched) episodes in a row.")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            }
+            Spacer()
+            Button("Pause") {
+                controller.pause()
+                showBingeBreakBanner = false
+            }
+            .font(.caption.weight(.semibold))
+            .foregroundStyle(.white)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            .background(Color.white.opacity(0.14), in: Capsule())
+
+            Button("Continue") {
+                sessionEpisodesWatched = 0
+                showBingeBreakBanner = false
+            }
+            .font(.caption.weight(.semibold))
+            .foregroundStyle(.black)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            .background(store.theme.accent, in: Capsule())
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(Color.white.opacity(0.18), lineWidth: 0.7))
+        .padding(.horizontal, 20)
+        .padding(.top, 56)
+        .transition(.move(edge: .top).combined(with: .opacity))
+    }
+
+    private func handlePlayerAppear() {
+        configureAudioSession()
+        controller.stripSDH = store.subtitleStripSDH
+        if let savedMode = VideoGravityMode.allCases.first(where: { $0.rawValue.caseInsensitiveCompare(store.resizeModeRaw) == .orderedSame }) {
+            videoGravity = savedMode
+        }
+        if let prefAudio = store.preferredAudioTrack(for: session.meta) {
+            selectedAudioTrack = prefAudio
+            controller.preferredAudioTrackName = prefAudio
+        }
+        if let prefSub = store.preferredSubtitleTrack(for: session.meta) {
+            controller.preferredEmbeddedSubtitleName = prefSub
+            if prefSub == "Off" {
+                selectedSubtitle = "Off"
             }
         }
-        .onChange(of: store.nightModeRaw) { _, _ in
-            controller.setVolume(store.nightMode.volumeMultiplier)
-        }
-        .focusable()
-        .onKeyPress(.space) {
-            guard !isControlsLocked, activePanel == .none else { return .ignored }
-            controller.togglePlayPause()
-            scheduleAutoHide()
-            return .handled
-        }
-        .onKeyPress(.leftArrow) {
-            guard !isControlsLocked, activePanel == .none else { return .ignored }
-            let step = Double(max(5, store.seekStepSeconds))
-            performSeek(by: -step)
-            return .handled
-        }
-        .onKeyPress(.rightArrow) {
-            guard !isControlsLocked, activePanel == .none else { return .ignored }
-            let step = Double(max(5, store.seekStepSeconds))
-            performSeek(by: step)
-            return .handled
-        }
-        .onKeyPress(.upArrow) {
-            guard !isControlsLocked, activePanel == .none else { return .ignored }
-            let nextVol = min(1.0, (controller.player?.volume ?? store.nightMode.volumeMultiplier) + 0.1)
-            controller.setVolume(nextVol)
-            showHudMeter(icon: "speaker.wave.2.fill", value: Double(nextVol))
-            return .handled
-        }
-        .onKeyPress(.downArrow) {
-            guard !isControlsLocked, activePanel == .none else { return .ignored }
-            let nextVol = max(0.0, (controller.player?.volume ?? store.nightMode.volumeMultiplier) - 0.1)
-            controller.setVolume(nextVol)
-            showHudMeter(icon: "speaker.wave.1.fill", value: Double(nextVol))
-            return .handled
-        }
-        .onKeyPress(.escape) {
-            guard !isControlsLocked else { return .ignored }
-            if activePanel != .none {
-                activePanel = .none
+        if !hasLoadedStream {
+            hasLoadedStream = true
+            if let parked = PlayerPictureInPictureParking.shared.takeParkedIfMatching(sessionId: session.id) {
+                controller.attachParkedMPV(
+                    parked,
+                    urls: allURLs,
+                    headers: session.headers,
+                    defaultSpeed: store.defaultPlaybackSpeed,
+                    volumeMultiplier: store.nightMode.volumeMultiplier
+                )
+                fetchExternalSubtitles()
+                configureMetadataAndNextEpisode()
             } else {
-                saveProgress()
-                controller.stopAndReleasePlayer()
-                store.activeSession = nil
-                store.isMiniPlayerPlaying = false
-                store.isPlayerPresented = false
-                dismiss()
+                controller.load(
+                    urls: allURLs,
+                    headers: session.headers,
+                    resumePosition: session.resumePosition,
+                    defaultSpeed: store.defaultPlaybackSpeed,
+                    volumeMultiplier: store.nightMode.volumeMultiplier
+                )
+                fetchExternalSubtitles()
+                configureMetadataAndNextEpisode()
             }
-            return .handled
+            let motionProfile = store.resolvedMotionSmoothingProfile(isAnime: session.meta?.isAnime == true)
+            controller.mpvController?.setMotionInterpolation(motionProfile.enabled, tscale: motionProfile.tscale)
         }
-        .onChange(of: store.subtitleStripSDH) { _, newValue in
-            controller.stripSDH = newValue
+    }
+
+    private func handlePlayerDisappear() {
+        autoHideTask?.cancel()
+        holdSpeedTask?.cancel()
+        tempSubtitleTask?.cancel()
+        hudMeterClearTask?.cancel()
+        saveProgress()
+        let keepingParkedPiP = PlayerPictureInPictureParking.shared.hasParkedPlayer || controller.isPiPActive
+        if keepingParkedPiP {
+            return
         }
-        .onChange(of: controller.playbackError) { _, newErr in
-            if newErr != nil, !useWebFallback, !session.headers.isEmpty {
-                controller.stopAndReleasePlayer()
-                useWebFallback = true
-            }
-        }
-        .onReceive(NotificationCenter.default.publisher(for: playerPictureInPictureDidStartNotification)) { _ in
-            guard UIApplication.shared.applicationState == .active,
-                  let mpv = controller.mpvController,
-                  store.isPlayerPresented else { return }
-            _ = PlayerPictureInPictureParking.shared.park(player: mpv, sessionId: session.id)
-            saveProgress()
-            store.isMiniPlayerPlaying = true
-            store.isPlayerPresented = false
-        }
-        .onDisappear {
-            autoHideTask?.cancel()
-            holdSpeedTask?.cancel()
-            tempSubtitleTask?.cancel()
-            hudMeterClearTask?.cancel()
-            saveProgress()
-            let keepingParkedPiP = PlayerPictureInPictureParking.shared.hasParkedPlayer || controller.isPiPActive
-            if keepingParkedPiP {
-                return
-            }
-            if store.activeSession == nil {
-                controller.stopAndReleasePlayer()
-            } else {
-                controller.cleanupObservers()
-            }
+        if store.activeSession == nil {
+            controller.stopAndReleasePlayer()
+        } else {
+            controller.cleanupObservers()
         }
     }
 

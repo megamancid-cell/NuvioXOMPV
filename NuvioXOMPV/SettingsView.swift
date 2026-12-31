@@ -866,7 +866,7 @@ struct SettingsView: View {
                     weight: store.subtitleBold ? .bold : .medium,
                     design: fontDesign
                 ))
-                .foregroundStyle(Color(hex: UInt(parsedHex)))
+                .foregroundStyle(Color(hex: parsedHex))
                 .multilineTextAlignment(.center)
                 .padding(.horizontal, store.subtitleBgPerLine ? 10 : 14)
                 .padding(.vertical, 4)
@@ -1519,7 +1519,7 @@ struct SubtitleAdvancedSettingsView: View {
                             weight: store.subtitleBold ? .bold : .medium,
                             design: fontDesign
                         ))
-                        .foregroundStyle(Color(hex: UInt(parsedHex)))
+                        .foregroundStyle(Color(hex: parsedHex))
                         .padding(.horizontal, store.subtitleBgPerLine ? 10 : 14)
                         .padding(.vertical, 4)
                         .background(
