@@ -1180,14 +1180,23 @@ struct DetailsView: View {
         }
     }
 
+    private func seasonThumbnail(for season: Int) -> String? {
+        if let videos = details?.videos {
+            for video in videos where video.seasonNumber == season {
+                if let thumb = video.thumbnail, !thumb.isEmpty {
+                    return thumb
+                }
+            }
+        }
+        if let poster = details?.poster, !poster.isEmpty { return poster }
+        if let poster = preview.poster, !poster.isEmpty { return poster }
+        return details?.background
+    }
+
     private func seasonPosterCard(_ season: Int) -> some View {
         let isSelected = selectedSeason == season
         let seasonTitle = season == 0 ? "Specials" : "Season \(season)"
-        let seasonThumb: String? = (details?.videos ?? [])
-            .first(where: { $0.seasonNumber == season && ($0.thumbnail?.isEmpty == false) })?.thumbnail
-            ?? details?.poster
-            ?? preview.poster
-            ?? details?.background
+        let seasonThumb = seasonThumbnail(for: season)
         return Button {
             XOHaptics.selection()
             withAnimation(.easeInOut(duration: 0.2)) {
