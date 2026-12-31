@@ -43,14 +43,14 @@ final class PlayerPictureInPictureController: NSObject,
     private(set) var isStarting = false {
         didSet {
             frameLock.lock()
-            pipSubtitleActive = isStarting || isActive
+            pipSubtitleActive = isStarting || isActive || parksOnStart
             frameLock.unlock()
         }
     }
     private(set) var isActive = false {
         didSet {
             frameLock.lock()
-            pipSubtitleActive = isStarting || isActive
+            pipSubtitleActive = isStarting || isActive || parksOnStart
             frameLock.unlock()
         }
     }
@@ -65,7 +65,13 @@ final class PlayerPictureInPictureController: NSObject,
     private var restoringInline = false
     private var restoringUserInterface = false
     private var inlinePresentationPrepared = false
-    private var parksOnStart = false
+    private var parksOnStart = false {
+        didSet {
+            frameLock.lock()
+            pipSubtitleActive = isStarting || isActive || parksOnStart
+            frameLock.unlock()
+        }
+    }
 
     private var isParked: Bool {
         guard let owner else { return false }

@@ -284,6 +284,9 @@ final class MPVPlayerViewController: UIViewController {
     private var styledSubtitleVisible = false
     private var lastSubtitleText = ""
     private var externalPiPSubtitleText: String?
+    private var externalPiPSubtitleCues: [(start: Double, end: Double, text: String)] = []
+    private var externalPiPSubtitleSyncOffset: Double = 0
+    private var externalPiPSubtitleStripSDH: Bool = false
     private var currentCustomizeAss = false
     private var currentAssScale = 1.0
     private var currentSubtitleBold = false
@@ -1903,6 +1906,13 @@ final class MPVPlayerViewController: UIViewController {
 
     func selectSubtitle(_ trackId: Int) {
         lastSelectedSubtitleTrackId = trackId
+        if trackId >= 0 {
+            externalPiPSubtitleCues = []
+            externalPiPSubtitleText = nil
+        } else if externalPiPSubtitleCues.isEmpty {
+            externalPiPSubtitleText = nil
+            pictureInPictureController?.setSubtitleText("", bold: lastSubtitleStyle?.bold ?? false)
+        }
         guard mpv != nil else { return }
         if trackId < 0 {
             setStringProperty("sid", "no")
@@ -2144,7 +2154,7 @@ final class MPVPlayerViewController: UIViewController {
             styledSubtitleVisible = styled
         }
         let cueText = getString("sub-text") ?? ""
-        let pipCue = (externalPiPSubtitleText?.isEmpty == false) ? (externalPiPSubtitleText ?? cueText) : cueText
+        let pipCue = externalPiPSubtitleCues.isEmpty ? cueText : (externalPiPSubtitleText ?? "")
         pictureInPictureController?.setSubtitleText(pipCue, bold: lastSubtitleStyle?.bold ?? false)
         let text = styled ? (getString("sub-text/ass") ?? cueText) : ""
         if text != lastSubtitleText {
@@ -2153,11 +2163,40 @@ final class MPVPlayerViewController: UIViewController {
         }
     }
 
-    func setExternalPiPSubtitleText(_ text: String, bold: Bool = false) {
+    func setExternalPiPSubtitleText(_ text: String, bold: Bool? = nil) {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         externalPiPSubtitleText = trimmed.isEmpty ? nil : trimmed
-        let effective = trimmed.isEmpty ? (getString("sub-text") ?? "") : trimmed
-        pictureInPictureController?.setSubtitleText(effective, bold: bold)
+        let effective = externalPiPSubtitleCues.isEmpty
+            ? (trimmed.isEmpty ? (getString("sub-text") ?? "") : trimmed)
+            : trimmed
+        pictureInPictureController?.setSubtitleText(effective, bold: bold ?? (lastSubtitleStyle?.bold ?? false))
+    }
+
+    func setExternalPiPSubtitleCues(_ cues: [(start: Double, end: Double, text: String)], syncOffset: Double, stripSDH: Bool) {
+        externalPiPSubtitleCues = cues
+        externalPiPSubtitleSyncOffset = syncOffset
+        externalPiPSubtitleStripSDH = stripSDH
+        if cues.isEmpty {
+            externalPiPSubtitleText = nil
+            pictureInPictureController?.setSubtitleText(getString("sub-text") ?? "", bold: lastSubtitleStyle?.bold ?? false)
+        } else {
+            refreshExternalPiPSubtitleCue()
+        }
+    }
+
+    private func refreshExternalPiPSubtitleCue() {
+        guard !externalPiPSubtitleCues.isEmpty else { return }
+        let adjusted = (Double(positionMs) / 1000.0) - externalPiPSubtitleSyncOffset
+        var text = externalPiPSubtitleCues.first(where: { adjusted >= $0.start && adjusted <= $0.end })?.text ?? ""
+        if externalPiPSubtitleStripSDH, !text.isEmpty {
+            text = text.replacingOccurrences(of: "\\[[^\\]]*\\]|\\([^)]*\\)", with: "", options: .regularExpression)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed != (externalPiPSubtitleText ?? "") {
+            externalPiPSubtitleText = trimmed.isEmpty ? nil : trimmed
+            pictureInPictureController?.setSubtitleText(trimmed, bold: lastSubtitleStyle?.bold ?? false)
+        }
     }
 
     func applyAnime4KMode(_ mode: String) {
@@ -2559,6 +2598,7 @@ final class MPVPlayerViewController: UIViewController {
     func updateState() {
         refreshPlaybackState()
         refreshTracks()
+        refreshExternalPiPSubtitleCue()
         updateStyledSubtitle()
     }
 
@@ -3044,6 +3084,36 @@ final class MPVPlayerViewController: UIViewController {
         return data
     }
 
+    func currentChapterSegments() -> [(title: String, start: Double, end: Double)] {
+        guard mpv != nil else { return [] }
+        let count = Int(getInt("chapter-list/count"))
+        guard count > 0 else { return [] }
+        let totalDuration = getDouble("duration")
+        var raw: [(title: String, start: Double)] = []
+        raw.reserveCapacity(count)
+        for i in 0..<count {
+            let start = getDouble("chapter-list/\(i)/time")
+            let title = getString("chapter-list/\(i)/title") ?? ""
+            raw.append((title: title, start: start))
+        }
+        var result: [(title: String, start: Double, end: Double)] = []
+        for idx in raw.indices {
+            let start = raw[idx].start
+            let end: Double
+            if idx + 1 < raw.count {
+                end = raw[idx + 1].start
+            } else if totalDuration > start {
+                end = totalDuration
+            } else {
+                continue
+            }
+            if end > start {
+                result.append((title: raw[idx].title, start: start, end: end))
+            }
+        }
+        return result
+    }
+
     fileprivate func getString(_ name: String) -> String? {
         guard mpv != nil else { return nil }
         let cstr = mpv_get_property_string(mpv, name)
@@ -3095,6 +3165,36 @@ final class MPVPlayerViewController: UIViewController {
         setStringProperty("demuxer-max-bytes", "\(Self.constrainedDemuxerMaxBytes)")
         setStringProperty("demuxer-max-back-bytes", "\(Self.constrainedDemuxerMaxBackBytes)")
         InAppLogBridge.shared.info(tag: "MPV/iOS", message: "Software decoding \(codec), using the smaller demuxer cache")
+    }
+
+    func applySecondarySubtitle(enabled: Bool, language: String) {
+        if enabled {
+            setStringProperty("secondary-sub-visibility", "yes")
+            if !language.isEmpty {
+                setStringProperty("secondary-sid", "auto")
+                setStringProperty("slang", language)
+            }
+        } else {
+            setStringProperty("secondary-sub-visibility", "no")
+        }
+    }
+
+    func applyOriginalAudioLanguage(_ langCode: String?) {
+        guard let code = langCode, !code.isEmpty else { return }
+        setStringProperty("alang", code)
+    }
+
+    func applyAudioEnhancementMode(_ mode: String) {
+        let filter: String
+        switch mode {
+        case "Dialogue":
+            filter = "lavfi=[equalizer=f=1200:t=q:w=1.2:g=4.5,equalizer=f=2800:t=q:w=1.4:g=3.5]"
+        case "Night":
+            filter = "lavfi=[dynaudnorm=f=150:g=11:p=0.92,equalizer=f=1500:t=q:w=1.2:g=3.0]"
+        default:
+            filter = ""
+        }
+        setStringProperty("af", filter)
     }
 
     func setStringProperty(_ name: String, _ value: String) {

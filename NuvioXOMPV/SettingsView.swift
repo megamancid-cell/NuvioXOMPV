@@ -13,6 +13,7 @@ struct SettingsView: View {
     @State private var tmdbTestStatus: String?
     @State private var tmdbTestOK: Bool = false
     @State private var isTestingTMDB: Bool = false
+    @State private var expandedSections: Set<String> = ["Layout & Interface", "Sources & Live TV"]
 
     var body: some View {
         ZStack {
@@ -838,21 +839,43 @@ struct SettingsView: View {
     // MARK: - Live Subtitle Preview
 
     private var subtitleLivePreview: some View {
-        ZStack {
+        let parsedHex = UInt32(store.subtitleColorHex.replacingOccurrences(of: "#", with: ""), radix: 16) ?? 0xFFFFFF
+        let fontDesign: Font.Design = {
+            switch store.subtitleFontFamily {
+            case "Rounded": return .rounded
+            case "Serif": return .serif
+            case "Monospaced": return .monospaced
+            default: return .default
+            }
+        }()
+        let shadowRadius: CGFloat = {
+            if !store.subtitleShadow { return 0 }
+            if store.subtitleOutlineStyle == "Heavy" { return 3.5 }
+            if store.subtitleOutlineStyle == "Soft" { return 5.0 }
+            return store.subtitleOutlineBlur ? 4.0 : 1.5
+        }()
+
+        return ZStack(alignment: .bottom) {
             RoundedRectangle(cornerRadius: 12, style: .continuous)
                 .fill(LinearGradient(colors: [Color(hex: 0x1A1D26), Color(hex: 0x0D0F14)], startPoint: .topLeading, endPoint: .bottomTrailing))
-                .frame(height: 68)
+                .frame(height: 78)
 
             Text("The future belongs to those who believe.")
-                .font(.system(size: min(max(store.subtitleSize * 0.72, 11), 22), weight: .semibold))
-                .foregroundStyle(.white)
+                .font(.system(
+                    size: min(max(store.subtitleSize * 0.72, 11), 22),
+                    weight: store.subtitleBold ? .bold : .medium,
+                    design: fontDesign
+                ))
+                .foregroundStyle(Color(hex: UInt(parsedHex)))
+                .multilineTextAlignment(.center)
                 .padding(.horizontal, store.subtitleBgPerLine ? 10 : 14)
                 .padding(.vertical, 4)
                 .background(
                     Color.black.opacity(store.subtitleBgOpacity),
                     in: RoundedRectangle(cornerRadius: 6, style: .continuous)
                 )
-                .shadow(color: store.subtitleShadow ? .black.opacity(0.85) : .clear, radius: store.subtitleOutlineBlur ? 4 : 1, y: 1)
+                .shadow(color: store.subtitleShadow ? .black.opacity(0.9) : .clear, radius: shadowRadius, y: 1)
+                .padding(.bottom, max(8, min(28, store.subtitleBottomOffset * 0.35)))
         }
     }
 
@@ -864,22 +887,47 @@ struct SettingsView: View {
         iconColor: Color,
         @ViewBuilder content: () -> Content
     ) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 6) {
-                Image(systemName: icon)
-                    .font(.caption2.weight(.bold))
-                    .foregroundStyle(iconColor)
-                Text(title.uppercased())
-                    .font(.caption2.weight(.bold))
-                    .foregroundStyle(.white.opacity(0.6))
+        let isExpanded = expandedSections.contains(title)
+        return VStack(spacing: 0) {
+            Button {
+                XOHaptics.selection()
+                withAnimation(.spring(response: 0.30, dampingFraction: 0.84)) {
+                    if isExpanded {
+                        _ = expandedSections.remove(title)
+                    } else {
+                        _ = expandedSections.insert(title)
+                    }
+                }
+            } label: {
+                HStack(spacing: 12) {
+                    iconBadge(icon, color: iconColor)
+                    Text(title)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.white)
+                    Spacer()
+                    Image(systemName: "chevron.right")
+                        .font(.caption.weight(.bold))
+                        .foregroundStyle(.white.opacity(0.45))
+                        .rotationEffect(.degrees(isExpanded ? 90 : 0))
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 13)
+                .contentShape(Rectangle())
             }
-            .padding(.horizontal, 4)
+            .buttonStyle(.plain)
 
-            VStack(spacing: 0) {
-                content()
+            if isExpanded {
+                Divider()
+                    .overlay(Color.white.opacity(0.08))
+                    .padding(.horizontal, 14)
+
+                VStack(spacing: 0) {
+                    content()
+                }
+                .transition(.opacity.combined(with: .move(edge: .top)))
             }
-            .xoLiquidGlass(enabled: store.glassUIEnabled, style: store.glassStyle, cornerRadius: 18)
         }
+        .xoLiquidGlass(enabled: store.glassUIEnabled, style: store.glassStyle, cornerRadius: 18)
     }
 
     private var cardDivider: some View {
@@ -1451,8 +1499,70 @@ struct SubtitleAdvancedSettingsView: View {
 
     var body: some View {
         Form {
+            Section("Live Preview") {
+                let parsedHex = UInt32(store.subtitleColorHex.replacingOccurrences(of: "#", with: ""), radix: 16) ?? 0xFFFFFF
+                let fontDesign: Font.Design = {
+                    switch store.subtitleFontFamily {
+                    case "Rounded": return .rounded
+                    case "Serif": return .serif
+                    case "Monospaced": return .monospaced
+                    default: return .default
+                    }
+                }()
+                ZStack(alignment: .bottom) {
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .fill(LinearGradient(colors: [Color(hex: 0x1E222E), Color(hex: 0x0B0D12)], startPoint: .topLeading, endPoint: .bottomTrailing))
+                        .frame(height: 92)
+                    Text("We're gonna need a bigger boat.")
+                        .font(.system(
+                            size: min(max(store.subtitleSize * 0.78, 12), 24),
+                            weight: store.subtitleBold ? .bold : .medium,
+                            design: fontDesign
+                        ))
+                        .foregroundStyle(Color(hex: UInt(parsedHex)))
+                        .padding(.horizontal, store.subtitleBgPerLine ? 10 : 14)
+                        .padding(.vertical, 4)
+                        .background(
+                            Color.black.opacity(store.subtitleBgOpacity),
+                            in: RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        )
+                        .shadow(
+                            color: store.subtitleShadow ? .black.opacity(0.92) : .clear,
+                            radius: store.subtitleOutlineStyle == "Soft" ? 5 : (store.subtitleOutlineBlur ? 4 : 1.5),
+                            y: 1
+                        )
+                        .padding(.bottom, max(8, min(36, store.subtitleBottomOffset * 0.45)))
+                }
+                .padding(.vertical, 4)
+            }
+
             Section("Typography & Placement") {
+                Picker("Font Family", selection: $store.subtitleFontFamily) {
+                    Text("System").tag("System")
+                    Text("Rounded").tag("Rounded")
+                    Text("Serif").tag("Serif")
+                    Text("Monospaced").tag("Monospaced")
+                }
+                Picker("Outline Style", selection: $store.subtitleOutlineStyle) {
+                    Text("Classic").tag("Classic")
+                    Text("Soft").tag("Soft")
+                    Text("Heavy").tag("Heavy")
+                }
+                Picker("Text Color", selection: $store.subtitleColorHex) {
+                    Text("White").tag("#FFFFFF")
+                    Text("Yellow").tag("#FFD60A")
+                    Text("Cyan").tag("#64D2FF")
+                    Text("Light Gray").tag("#D1D1D6")
+                }
                 Toggle("Bold Subtitle Text", isOn: $store.subtitleBold)
+                Toggle(isOn: $store.adaptiveSubtitleContrast) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Adaptive Night Contrast")
+                        Text("Softens pure-white subtitles to warm gray late at night or in Night Mode.")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
+                }
                 VStack(alignment: .leading, spacing: 6) {
                     HStack {
                         Text("Bottom Offset")
@@ -1473,6 +1583,20 @@ struct SubtitleAdvancedSettingsView: View {
                     .autocorrectionDisabled()
                 Toggle("Strip SDH / Hearing Impaired Tags", isOn: $store.subtitleStripSDH)
                 Toggle("Prefer Forced Subtitles", isOn: $store.subtitleUseForced)
+                Toggle(isOn: $store.autoOriginalAudioByCountry) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Auto-Switch Audio by Country")
+                        Text("Uses Japanese for anime, Korean for K-dramas, and native audio for foreign films.")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                Toggle("Dual-Subtitle Mode (Top + Bottom)", isOn: $store.dualSubtitlesEnabled)
+                if store.dualSubtitlesEnabled {
+                    TextField("Secondary Subtitle (e.g. eng, jpn)", text: $store.secondarySubtitleLanguage)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                }
                 Toggle("Show Only Preferred Languages", isOn: $store.subtitleShowOnlyPreferred)
             }
 

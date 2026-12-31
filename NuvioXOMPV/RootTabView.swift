@@ -199,31 +199,13 @@ private struct FloatingLiquidNavBar: View {
                             store.isTabBarCollapsed = false
                         }
                     } label: {
-                        ZStack {
-                            Circle()
-                                .fill(.ultraThinMaterial)
-                            Circle()
-                                .fill(
-                                    LinearGradient(
-                                        colors: [Color.white.opacity(0.28), Color.white.opacity(0.04), store.theme.accent.opacity(0.14)],
-                                        startPoint: .topLeading,
-                                        endPoint: .bottomTrailing
-                                    )
-                                )
-                            Circle()
-                                .strokeBorder(
-                                    LinearGradient(
-                                        colors: [Color.white.opacity(0.75), Color.white.opacity(0.12), Color.white.opacity(0.35)],
-                                        startPoint: .topLeading,
-                                        endPoint: .bottomTrailing
-                                    ),
-                                    lineWidth: 1.0
-                                )
-                            Image(systemName: "magnifyingglass")
-                                .font(.system(size: 16, weight: .semibold))
-                                .foregroundStyle(.white)
-                                .shadow(color: .black.opacity(0.25), radius: 2, y: 1)
-                        }
+                        liquidGlassCircleChrome
+                            .overlay {
+                                Image(systemName: "magnifyingglass")
+                                    .font(.system(size: 16, weight: .semibold))
+                                    .foregroundStyle(.white)
+                                    .shadow(color: .black.opacity(0.22), radius: 2, y: 1)
+                            }
                         .frame(width: 44, height: 44)
                         .shadow(color: .black.opacity(0.32), radius: 10, y: 4)
                     }
@@ -252,7 +234,7 @@ private struct FloatingLiquidNavBar: View {
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 11)
-        .xoLiquidGlass(enabled: store.glassUIEnabled, style: store.glassStyle, cornerRadius: 99)
+        .background { liquidGlassPillChrome }
         .scaleEffect(isDraggingMini ? 1.04 : 1.0)
         .onTapGesture {
             withAnimation(.spring(response: 0.34, dampingFraction: 0.82)) {
@@ -374,6 +356,113 @@ private struct FloatingLiquidNavBar: View {
     }
 
     @ViewBuilder
+    private var liquidGlassBarTrackChrome: some View {
+        let shape = RoundedRectangle(cornerRadius: isDocked ? 0 : 30, style: .continuous)
+#if compiler(>=6.2)
+        if #available(iOS 26.0, *), store.glassUIEnabled && !isDocked {
+            shape
+                .fill(Color.clear)
+                .glassEffect(.regular.interactive(), in: shape)
+        } else {
+            shape
+                .fill(Color.clear)
+                .xoLiquidGlass(enabled: store.glassUIEnabled, style: store.glassStyle, cornerRadius: isDocked ? 0 : 30)
+        }
+#else
+        shape
+            .fill(Color.clear)
+            .xoLiquidGlass(enabled: store.glassUIEnabled, style: store.glassStyle, cornerRadius: isDocked ? 0 : 30)
+#endif
+    }
+
+    @ViewBuilder
+    private var liquidGlassPillChrome: some View {
+        let shape = Capsule(style: .continuous)
+#if compiler(>=6.2)
+        if #available(iOS 26.0, *), store.glassUIEnabled {
+            shape
+                .fill(Color.clear)
+                .glassEffect(.regular.interactive(), in: shape)
+        } else {
+            shape
+                .fill(.ultraThinMaterial)
+                .overlay(
+                    shape.strokeBorder(
+                        LinearGradient(
+                            colors: [.white.opacity(0.55), .white.opacity(0.10), .white.opacity(0.28)],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        ),
+                        lineWidth: 0.9
+                    )
+                )
+        }
+#else
+        shape
+            .fill(.ultraThinMaterial)
+            .overlay(
+                shape.strokeBorder(
+                    LinearGradient(
+                        colors: [.white.opacity(0.55), .white.opacity(0.10), .white.opacity(0.28)],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    ),
+                    lineWidth: 0.9
+                )
+            )
+#endif
+    }
+
+    @ViewBuilder
+    private var liquidGlassCircleChrome: some View {
+#if compiler(>=6.2)
+        if #available(iOS 26.0, *), store.glassUIEnabled {
+            Circle()
+                .fill(Color.clear)
+                .glassEffect(.regular.interactive(), in: Circle())
+        } else {
+            ZStack {
+                Circle().fill(.ultraThinMaterial)
+                Circle().fill(
+                    LinearGradient(
+                        colors: [Color.white.opacity(0.28), Color.white.opacity(0.04), store.theme.accent.opacity(0.12)],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    )
+                )
+                Circle().strokeBorder(
+                    LinearGradient(
+                        colors: [Color.white.opacity(0.75), Color.white.opacity(0.12), Color.white.opacity(0.35)],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    ),
+                    lineWidth: 1.0
+                )
+            }
+        }
+#else
+        ZStack {
+            Circle().fill(.ultraThinMaterial)
+            Circle().fill(
+                LinearGradient(
+                    colors: [Color.white.opacity(0.28), Color.white.opacity(0.04), store.theme.accent.opacity(0.12)],
+                    startPoint: .topLeading,
+                    endPoint: .bottomTrailing
+                )
+            )
+            Circle().strokeBorder(
+                LinearGradient(
+                    colors: [Color.white.opacity(0.75), Color.white.opacity(0.12), Color.white.opacity(0.35)],
+                    startPoint: .topLeading,
+                    endPoint: .bottomTrailing
+                ),
+                lineWidth: 1.0
+            )
+        }
+#endif
+    }
+
+    @ViewBuilder
     private var liquidGlassLensBody: some View {
 #if compiler(>=6.2)
         if #available(iOS 26.0, *) {
@@ -490,10 +579,8 @@ private struct FloatingLiquidNavBar: View {
 
         return ZStack(alignment: .leading) {
             // Track capsule sits behind so the optical lens can visibly overflow above & below
-            RoundedRectangle(cornerRadius: isDocked ? 0 : 30, style: .continuous)
-                .fill(Color.clear)
-                .xoLiquidGlass(enabled: store.glassUIEnabled, style: store.glassStyle, cornerRadius: isDocked ? 0 : 30)
-                .shadow(color: .black.opacity(0.45), radius: 16, y: 6)
+            liquidGlassBarTrackChrome
+                .shadow(color: .black.opacity(0.38), radius: 18, y: 7)
 
             // Tab Slots with continuous optical loupe magnification
             HStack(spacing: 0) {

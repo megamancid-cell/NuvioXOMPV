@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 struct PosterCardView: View {
     let item: MetaPreview
@@ -7,10 +8,15 @@ struct PosterCardView: View {
     var badgeText: String? = nil
     var isWatched: Bool = false
     var dimIfWatched: Bool = true
+    var enableContextMenu: Bool = true
 
+    @EnvironmentObject private var store: NuvioXOStore
     @AppStorage("xo.posterCornerRadius") private var storedCornerRadius: Double = 12
     @AppStorage("xo.showPosterRatings") private var showPosterRatings: Bool = true
     @State private var posterRevealed: Bool = false
+    @State private var showQuickTrailer: Bool = false
+    @State private var quickTrailerKey: String? = nil
+    @State private var isLoadingTrailer: Bool = false
 
     private var aspectRatio: CGFloat {
         switch item.posterShape ?? .poster {
@@ -49,8 +55,12 @@ struct PosterCardView: View {
 
             // Subtle bottom gradient vignette for inline metadata (CodeineXO card style)
             LinearGradient(
-                colors: [.clear, .black.opacity(0.42), .black.opacity(0.84)],
-                startPoint: .center,
+                stops: [
+                    .init(color: .clear, location: 0.44),
+                    .init(color: .black.opacity(0.44), location: 0.78),
+                    .init(color: .black.opacity(0.86), location: 1.0)
+                ],
+                startPoint: .top,
                 endPoint: .bottom
             )
 
@@ -66,11 +76,14 @@ struct PosterCardView: View {
                     Spacer()
                     if let badgeText {
                         Text(badgeText)
-                            .font(.system(size: 10, weight: .bold))
+                            .font(.system(size: 9.5, weight: .bold))
                             .foregroundStyle(.white)
                             .padding(.horizontal, 7)
                             .padding(.vertical, 3)
                             .background(.ultraThinMaterial, in: Capsule())
+                            .overlay(
+                                Capsule().strokeBorder(.white.opacity(0.20), lineWidth: 0.6)
+                            )
                             .padding(7)
                     }
                 }
@@ -87,13 +100,13 @@ struct PosterCardView: View {
                             .lineLimit(1)
                     }
                     Spacer(minLength: 4)
-                    if let rating = item.imdbRating?.nonEmpty {
+                    if showPosterRatings, let rating = item.imdbRating?.nonEmpty {
                         HStack(spacing: 2) {
                             Image(systemName: "star.fill")
                                 .font(.system(size: 8.5))
                                 .foregroundStyle(.yellow)
                             Text(rating)
-                                .font(.system(size: 9.5, weight: .bold))
+                                .font(.system(size: 9.5, weight: .bold).monospacedDigit())
                                 .foregroundStyle(.white)
                         }
                     }
@@ -120,8 +133,122 @@ struct PosterCardView: View {
         .opacity(isWatched && dimIfWatched ? 0.55 : 1.0)
         .overlay(
             RoundedRectangle(cornerRadius: CGFloat(storedCornerRadius), style: .continuous)
-                .strokeBorder(.white.opacity(0.14), lineWidth: 0.75)
+                .strokeBorder(
+                    LinearGradient(
+                        colors: [.white.opacity(0.26), .white.opacity(0.08), .white.opacity(0.04)],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    ),
+                    lineWidth: 0.75
+                )
         )
+        .shadow(color: .black.opacity(0.32), radius: 8, y: 4)
+        .sheet(isPresented: $showQuickTrailer) {
+            NavigationStack {
+                ZStack {
+                    Color.black.ignoresSafeArea()
+                    if isLoadingTrailer {
+                        ProgressView("Loading trailer…")
+                            .tint(.white)
+                            .foregroundStyle(.white)
+                    } else if let key = quickTrailerKey, !key.isEmpty {
+                        YouTubeAutoplayEmbedView(videoKey: key, isMuted: false)
+                            .aspectRatio(16 / 9, contentMode: .fit)
+                            .padding(.horizontal, 12)
+                    } else {
+                        VStack(spacing: 8) {
+                            Image(systemName: "film.slash")
+                                .font(.title2)
+                                .foregroundStyle(.secondary)
+                            Text("No trailer found for \(item.name).")
+                                .font(.subheadline)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                }
+                .navigationTitle(item.name)
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button("Done") { showQuickTrailer = false }
+                    }
+                }
+            }
+            .presentationDetents([.medium])
+            .preferredColorScheme(.dark)
+        }
+        .contextMenu {
+            if enableContextMenu {
+                Button {
+                    showQuickTrailer = true
+                    if quickTrailerKey == nil {
+                        isLoadingTrailer = true
+                        Task {
+                            let details = await store.fetchDetails(for: item)
+                            await MainActor.run {
+                                quickTrailerKey = details?.primaryYouTubeTrailerId
+                                isLoadingTrailer = false
+                            }
+                        }
+                    }
+                } label: {
+                    Label("Quick Trailer Preview", systemImage: "play.rectangle.fill")
+                }
+                Divider()
+                Button {
+                    store.toggleLibrary(item)
+                } label: {
+                    Label(
+                        store.isInLibrary(item) ? "Remove from Saved" : "Save to Library",
+                        systemImage: store.isInLibrary(item) ? "bookmark.slash" : "bookmark"
+                    )
+                }
+                Button {
+                    store.toggleWatched(item)
+                } label: {
+                    Label(
+                        store.isWatched(item) ? "Unmark Watched" : "Mark Watched",
+                        systemImage: store.isWatched(item) ? "eye.slash" : "checkmark.circle"
+                    )
+                }
+                Divider()
+                Button {
+                    store.setTitleFeedback(1, for: item)
+                } label: {
+                    Label(
+                        store.titleFeedback(for: item) == 1 ? "Remove Love" : "Love This",
+                        systemImage: store.titleFeedback(for: item) == 1 ? "hand.thumbsup.fill" : "hand.thumbsup"
+                    )
+                }
+                Button {
+                    store.setTitleFeedback(-1, for: item)
+                } label: {
+                    Label(
+                        store.titleFeedback(for: item) == -1 ? "Remove Dislike" : "Show Less Like This",
+                        systemImage: store.titleFeedback(for: item) == -1 ? "hand.thumbsdown.fill" : "hand.thumbsdown"
+                    )
+                }
+                Button(role: .destructive) {
+                    store.hideTitleOnHome(item)
+                } label: {
+                    Label("Hide from Home", systemImage: "eye.slash")
+                }
+                Divider()
+                Button {
+                    UIPasteboard.general.string = item.name
+                } label: {
+                    Label("Copy Title", systemImage: "doc.on.doc")
+                }
+                if item.id.hasPrefix("tt") {
+                    let imdb = item.id.split(separator: ":").first.map(String.init) ?? item.id
+                    Button {
+                        UIPasteboard.general.string = imdb
+                    } label: {
+                        Label("Copy IMDb ID", systemImage: "number")
+                    }
+                }
+            }
+        }
     }
 
     private var placeholder: some View {

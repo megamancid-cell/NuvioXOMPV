@@ -7,6 +7,12 @@ struct HomeView: View {
 
     @State private var showXperienceSheet: Bool = false
     @State private var showLiveTV: Bool = false
+    @State private var upcomingItems: [MetaPreview] = []
+    @State private var topTenItems: [MetaPreview] = []
+    @State private var directorPicksItems: [MetaPreview] = []
+    @State private var favoriteDirectorName: String? = nil
+    @State private var becauseYouWatchedItems: [MetaPreview] = []
+    @State private var hasLoadedExtraHomeRows: Bool = false
     @State private var showAddons: Bool = false
     @State private var showPlugins: Bool = false
     @State private var showWebSources: Bool = false
@@ -92,6 +98,7 @@ struct HomeView: View {
                                     ForEach(store.homeSections) { section in
                                         catalogShelf(section)
                                     }
+                                    curatedHomeRows
                                 }
                             case .quickTools:
                                 quickToolsShelf
@@ -112,6 +119,37 @@ struct HomeView: View {
             }
         }
         .toolbar(.hidden, for: .navigationBar)
+        .task {
+            guard !hasLoadedExtraHomeRows else { return }
+            hasLoadedExtraHomeRows = true
+            let cred = store.tmdbEnabled ? store.tmdbAPIKey : ""
+            guard !cred.isEmpty else { return }
+            let lang = store.tmdbLanguage
+            async let trendingTask = MetadataProviderService.shared.fetchTrendingToday(credential: cred, language: lang)
+            async let upcomingTask = MetadataProviderService.shared.fetchUpcomingReleases(credential: cred, language: lang)
+            let seed = store.continueWatching.first?.meta ?? store.libraryItems.first
+            async let recTask: [MetaPreview] = {
+                guard let seed else { return [] }
+                return await MetadataProviderService.shared.fetchRecommendations(for: seed, credential: cred, language: lang)
+            }()
+            async let directorTask: (String?, [MetaPreview]) = {
+                let candidates = await MetadataProviderService.shared.fetchDiscoverCatalog(
+                    mediaType: "movie",
+                    minVoteAverage: 7.7,
+                    sortBy: "vote_average.desc",
+                    maxPages: 1,
+                    credential: cred,
+                    language: lang
+                )
+                return (nil, Array(candidates.prefix(18)))
+            }()
+            let (trend, upc, recs, dirRes) = await (trendingTask, upcomingTask, recTask, directorTask)
+            if !trend.isEmpty { topTenItems = Array(trend.prefix(10)) }
+            if !upc.isEmpty { upcomingItems = Array(upc.prefix(18)) }
+            if !recs.isEmpty { becauseYouWatchedItems = Array(recs.prefix(18)) }
+            favoriteDirectorName = dirRes.0
+            if !dirRes.1.isEmpty { directorPicksItems = dirRes.1 }
+        }
         .navigationDestination(isPresented: $showLiveTV) {
             LiveTVView()
         }
@@ -398,6 +436,7 @@ struct HomeView: View {
                 ) {
                     Rectangle().fill(store.theme.elevated)
                 }
+                .xoSpotlightDrift(enabled: store.spotlightKenBurnsEnabled && idx == heroIndex && activeHeroYouTubeKey == nil)
 
                 if idx == heroIndex, let ytKey = activeHeroYouTubeKey {
                     YouTubeAutoplayEmbedView(videoKey: ytKey, isMuted: isHeroTrailerMuted)
@@ -706,28 +745,249 @@ struct HomeView: View {
         }
     }
 
+    @ViewBuilder
+    private var curatedHomeRows: some View {
+        if store.smartHomeEnabled {
+            let weights = store.smartHomePersonalizeEnabled ? store.smartHomeGenreWeights() : [:]
+            let pool: [MetaPreview] = {
+                var seen = Set<String>()
+                var result: [MetaPreview] = []
+                for item in store.homeSections.flatMap(\.items) {
+                    guard !store.isTitleHiddenOnHome(item) else { continue }
+                    if store.smartHomeUseRatingsFavorites && store.titleFeedback(for: item) < 0 { continue }
+                    if seen.insert(item.stableKey).inserted {
+                        result.append(item)
+                    }
+                }
+                if store.smartHomePersonalizeEnabled && !weights.isEmpty {
+                    return result.sorted { store.smartHomeScore(for: $0, weights: weights) > store.smartHomeScore(for: $1, weights: weights) }
+                }
+                return result
+            }()
+
+            let acclaimed = Array(pool.filter { (Double($0.imdbRating ?? "") ?? 0) >= 7.5 }.sorted { (Double($0.imdbRating ?? "") ?? 0) > (Double($1.imdbRating ?? "") ?? 0) }.prefix(20))
+            let recent = Array(pool.sorted { (Int(($0.releaseInfo ?? "").prefix(4)) ?? 0) > (Int(($1.releaseInfo ?? "").prefix(4)) ?? 0) }.prefix(20))
+            let gems = Array(pool.filter {
+                let r = Double($0.imdbRating ?? "") ?? 0
+                return r >= 7.0 && r < 8.6
+            }.reversed().prefix(20))
+            let tod = store.timeOfDayShelfConfig(from: pool)
+
+            // Top 10 Today (numbered posters)
+            if !store.isHomeRowHidden("curated-top10") {
+                let top10 = (topTenItems.isEmpty ? Array(pool.prefix(10)) : Array(topTenItems.filter { !store.isTitleHiddenOnHome($0) }.prefix(10)))
+                if !top10.isEmpty {
+                    topTenShelf(items: top10)
+                }
+            }
+
+            // Build rankable Smart Home shelves
+            let dynamicShelves: [(id: String, title: String, items: [MetaPreview], badge: String?)] = {
+                var list: [(id: String, title: String, items: [MetaPreview], badge: String?)] = []
+                if !tod.items.isEmpty {
+                    list.append(("curated-timeofday", tod.title, tod.items, nil))
+                }
+                if !acclaimed.isEmpty {
+                    list.append(("curated-acclaimed", "Critically Acclaimed", acclaimed, nil))
+                }
+                if !recent.isEmpty {
+                    list.append(("curated-recent", "Recent Releases", recent, nil))
+                }
+                if !gems.isEmpty {
+                    list.append(("curated-gems", "Hidden Gems", gems, nil))
+                }
+                if store.smartHomeUseHistory {
+                    let newEpSeries = Array((store.continueWatching.map(\.meta) + store.libraryItems)
+                        .filter { $0.type == "series" && !store.isTitleHiddenOnHome($0) }
+                        .reduce(into: [MetaPreview]()) { acc, item in
+                            if !acc.contains(where: { $0.stableKey == item.stableKey }) { acc.append(item) }
+                        }
+                        .prefix(15))
+                    if !newEpSeries.isEmpty {
+                        list.append(("curated-newep", "New Episodes For You", newEpSeries, "NEW EP"))
+                    }
+                    if let seed = store.continueWatching.first?.meta ?? store.libraryItems.first {
+                        let matches: [MetaPreview] = {
+                            if !becauseYouWatchedItems.isEmpty {
+                                return becauseYouWatchedItems.filter { !store.isTitleHiddenOnHome($0) }
+                            }
+                            let gs = Set((seed.genres ?? []).map { $0.lowercased() })
+                            return Array(pool.filter { cand in
+                                guard cand.stableKey != seed.stableKey else { return false }
+                                if gs.isEmpty { return cand.type == seed.type }
+                                return (cand.genres ?? []).contains { gs.contains($0.lowercased()) }
+                            }.prefix(18))
+                        }()
+                        if !matches.isEmpty {
+                            list.append(("curated-because", "Because You Watched \(seed.name)", matches, nil))
+                        }
+                    }
+                    if !directorPicksItems.isEmpty {
+                        let dirTitle = favoriteDirectorName.map { "More From \($0)" } ?? "More From Your Favorite Directors"
+                        list.append(("curated-directors", dirTitle, directorPicksItems.filter { !store.isTitleHiddenOnHome($0) }, nil))
+                    }
+                }
+                if store.smartHomeSeasonalEnabled {
+                    let seasonal = seasonalPickConfig(from: pool)
+                    if !seasonal.items.isEmpty {
+                        list.append(("curated-seasonal", seasonal.title, seasonal.items, nil))
+                    }
+                }
+                if store.smartHomeShowUpcoming && !upcomingItems.isEmpty {
+                    list.append(("curated-upcoming", "Coming Soon", upcomingItems.filter { !store.isTitleHiddenOnHome($0) }, "SOON"))
+                }
+
+                let visible = list.filter { !store.isHomeRowHidden($0.id) && !$0.items.isEmpty }
+                if store.smartHomePersonalizeEnabled && !weights.isEmpty {
+                    return visible.sorted { lhs, rhs in
+                        let lAvg = lhs.items.prefix(8).map { store.smartHomeScore(for: $0, weights: weights) }.reduce(0, +) / Double(max(1, min(8, lhs.items.count)))
+                        let rAvg = rhs.items.prefix(8).map { store.smartHomeScore(for: $0, weights: weights) }.reduce(0, +) / Double(max(1, min(8, rhs.items.count)))
+                        return lAvg > rAvg
+                    }
+                }
+                return visible
+            }()
+
+            ForEach(dynamicShelves, id: \.id) { shelf in
+                curatedShelf(title: shelf.title, idPrefix: shelf.id, items: shelf.items, badge: shelf.badge)
+                    .contextMenu {
+                        Button(role: .destructive) {
+                            store.hideHomeRow(shelf.id)
+                        } label: {
+                            Label("Hide This Row", systemImage: "eye.slash")
+                        }
+                    }
+            }
+        }
+    }
+
+    private func seasonalPickConfig(from pool: [MetaPreview]) -> (title: String, items: [MetaPreview]) {
+        let month = Calendar.current.component(.month, from: Date())
+        let (title, keywords): (String, [String]) = {
+            switch month {
+            case 12, 1:
+                return ("Winter & Holiday Picks", ["family", "fantasy", "animation", "comedy", "adventure"])
+            case 10:
+                return ("Halloween & Chills", ["horror", "thriller", "mystery"])
+            case 6, 7, 8:
+                return ("Summer Blockbusters", ["action", "adventure", "sci-fi"])
+            case 2:
+                return ("Cozy Romance Picks", ["romance", "drama", "comedy"])
+            default:
+                return ("Seasonal Spotlight", ["drama", "adventure", "mystery"])
+            }
+        }()
+        let filtered = pool.filter { item in
+            let gs = (item.genres ?? []).map { $0.lowercased() }
+            return keywords.contains { kw in gs.contains { $0.contains(kw) } }
+        }
+        return (title, Array((filtered.isEmpty ? pool : filtered).prefix(18)))
+    }
+
+    private func topTenShelf(items: [MetaPreview]) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            sectionHeader(title: "Top 10 Today", subtitle: nil, showViewAll: false)
+
+            ScrollView(.horizontal, showsIndicators: false) {
+                LazyHStack(spacing: 14) {
+                    ForEach(Array(items.enumerated()), id: \.element.id) { idx, item in
+                        NavigationLink {
+                            DetailsView(preview: item)
+                                .xoZoomTransition(id: "top10-\(item.stableKey)", namespace: namespace)
+                        } label: {
+                            HStack(alignment: .bottom, spacing: -14) {
+                                Text("\(idx + 1)")
+                                    .font(.system(size: 64, weight: .black, design: .rounded))
+                                    .foregroundStyle(.white.opacity(0.14))
+                                    .overlay(
+                                        Text("\(idx + 1)")
+                                            .font(.system(size: 64, weight: .black, design: .rounded))
+                                            .foregroundStyle(.white.opacity(0.32))
+                                            .mask(LinearGradient(colors: [.white, .clear], startPoint: .top, endPoint: .bottom))
+                                    )
+                                    .zIndex(0)
+
+                                PosterCardView(
+                                    item: item,
+                                    width: CGFloat(store.posterCardWidth),
+                                    isWatched: store.isWatched(item),
+                                    dimIfWatched: store.dimWatchedOnHome
+                                )
+                                .xoMatchedSource(id: "top10-\(item.stableKey)", namespace: namespace)
+                                .zIndex(1)
+                            }
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(.horizontal, 16)
+            }
+        }
+    }
+
+    private func curatedShelf(title: String, idPrefix: String, items: [MetaPreview], badge: String? = nil) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            sectionHeader(title: title, subtitle: nil, showViewAll: false)
+
+            ScrollView(.horizontal, showsIndicators: false) {
+                LazyHStack(spacing: 12) {
+                    ForEach(items) { item in
+                        NavigationLink {
+                            DetailsView(preview: item)
+                                .xoZoomTransition(id: "\(idPrefix)-\(item.stableKey)", namespace: namespace)
+                        } label: {
+                            ZStack(alignment: .topTrailing) {
+                                PosterCardView(
+                                    item: item,
+                                    width: CGFloat(store.posterCardWidth),
+                                    isWatched: store.isWatched(item),
+                                    dimIfWatched: store.dimWatchedOnHome
+                                )
+                                .xoMatchedSource(id: "\(idPrefix)-\(item.stableKey)", namespace: namespace)
+
+                                if let badge {
+                                    Text(badge)
+                                        .font(.system(size: 8.5, weight: .black))
+                                        .foregroundStyle(.black)
+                                        .padding(.horizontal, 6)
+                                        .padding(.vertical, 3)
+                                        .background(store.theme.accent, in: Capsule())
+                                        .padding(6)
+                                }
+                            }
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(.horizontal, 16)
+            }
+        }
+    }
+
     private func sectionHeader(title: String, subtitle: String?, showViewAll: Bool) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 8) {
                 Text(title)
-                    .font(.headline.weight(.semibold))
-                    .foregroundStyle(.white.opacity(0.94))
+                    .font(.system(size: 18, weight: .bold))
+                    .foregroundStyle(.white)
                     .lineLimit(1)
 
                 Spacer()
 
                 if showViewAll {
-                    HStack(spacing: 5) {
-                        Image(systemName: "chevron.left")
-                            .font(.caption2)
-                            .foregroundStyle(.white.opacity(0.35))
+                    HStack(spacing: 4) {
+                        Text("See All")
+                            .font(.caption.weight(.semibold))
                         Image(systemName: "chevron.right")
-                            .font(.caption2)
-                            .foregroundStyle(.white.opacity(0.65))
-                        Text("View All")
-                            .font(.caption.weight(.medium))
-                            .foregroundStyle(.white.opacity(0.65))
+                            .font(.system(size: 9.5, weight: .bold))
                     }
+                    .foregroundStyle(.white.opacity(0.78))
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 5)
+                    .background(Color.white.opacity(0.08), in: Capsule())
+                    .overlay(
+                        Capsule().strokeBorder(Color.white.opacity(0.14), lineWidth: 0.6)
+                    )
                 } else if let subtitle {
                     Text(subtitle)
                         .font(.caption2.weight(.medium))
@@ -1079,10 +1339,8 @@ struct StreamingServiceDetailView: View {
                     bannerHeader
 
                     if isLoading {
-                        ProgressView("Loading \(service.name) catalogs…")
-                            .tint(store.theme.accent)
-                            .frame(maxWidth: .infinity)
-                            .padding(.top, 40)
+                        XOShimmerPosterGrid(count: 12, minWidth: 104)
+                            .padding(.top, 12)
                     } else if sections.isEmpty {
                         emptyCatalogPrompt
                     } else {
@@ -1181,8 +1439,9 @@ struct StreamingServiceDetailView: View {
                         LinearGradient(
                             stops: [
                                 .init(color: .black, location: 0.0),
-                                .init(color: .black, location: 0.46),
-                                .init(color: .black.opacity(0.55), location: 0.76),
+                                .init(color: .black, location: 0.40),
+                                .init(color: .black.opacity(0.62), location: 0.66),
+                                .init(color: .black.opacity(0.20), location: 0.86),
                                 .init(color: .clear, location: 1.0)
                             ],
                             startPoint: .top,
@@ -1191,7 +1450,13 @@ struct StreamingServiceDetailView: View {
                     )
 
                 LinearGradient(
-                    colors: [.black.opacity(0.28), .clear, Color.black.opacity(0.45)],
+                    stops: [
+                        .init(color: .black.opacity(0.30), location: 0.0),
+                        .init(color: .clear, location: 0.28),
+                        .init(color: .black.opacity(0.18), location: 0.60),
+                        .init(color: .black.opacity(0.12), location: 0.80),
+                        .init(color: .clear, location: 1.0)
+                    ],
                     startPoint: .top,
                     endPoint: .bottom
                 )
@@ -1291,10 +1556,8 @@ struct GenreDetailView: View {
                     genreElasticHeader
 
                     if isLoading {
-                        ProgressView("Loading \(genre.name)…")
-                            .tint(store.theme.accent)
-                            .frame(maxWidth: .infinity)
-                            .padding(.top, 40)
+                        XOShimmerPosterGrid(count: 12, minWidth: 104)
+                            .padding(.top, 12)
                     } else {
                         ForEach(sections) { section in
                             VStack(alignment: .leading, spacing: 12) {
@@ -1397,8 +1660,9 @@ struct GenreDetailView: View {
                     LinearGradient(
                         stops: [
                             .init(color: .black, location: 0.0),
-                            .init(color: .black, location: 0.48),
-                            .init(color: .black.opacity(0.58), location: 0.76),
+                            .init(color: .black, location: 0.42),
+                            .init(color: .black.opacity(0.62), location: 0.68),
+                            .init(color: .black.opacity(0.20), location: 0.86),
                             .init(color: .clear, location: 1.0)
                         ],
                         startPoint: .top,
@@ -1407,7 +1671,13 @@ struct GenreDetailView: View {
                 )
 
                 LinearGradient(
-                    colors: [.black.opacity(0.28), .clear, Color.black.opacity(0.45)],
+                    stops: [
+                        .init(color: .black.opacity(0.30), location: 0.0),
+                        .init(color: .clear, location: 0.28),
+                        .init(color: .black.opacity(0.18), location: 0.60),
+                        .init(color: .black.opacity(0.12), location: 0.80),
+                        .init(color: .clear, location: 1.0)
+                    ],
                     startPoint: .top,
                     endPoint: .bottom
                 )
@@ -1534,8 +1804,9 @@ struct CollectionDetailView: View {
                     LinearGradient(
                         stops: [
                             .init(color: .black, location: 0.0),
-                            .init(color: .black, location: 0.48),
-                            .init(color: .black.opacity(0.58), location: 0.76),
+                            .init(color: .black, location: 0.42),
+                            .init(color: .black.opacity(0.62), location: 0.68),
+                            .init(color: .black.opacity(0.20), location: 0.86),
                             .init(color: .clear, location: 1.0)
                         ],
                         startPoint: .top,
@@ -1544,7 +1815,13 @@ struct CollectionDetailView: View {
                 )
 
                 LinearGradient(
-                    colors: [.black.opacity(0.28), .clear, Color.black.opacity(0.45)],
+                    stops: [
+                        .init(color: .black.opacity(0.30), location: 0.0),
+                        .init(color: .clear, location: 0.28),
+                        .init(color: .black.opacity(0.18), location: 0.60),
+                        .init(color: .black.opacity(0.12), location: 0.80),
+                        .init(color: .clear, location: 1.0)
+                    ],
                     startPoint: .top,
                     endPoint: .bottom
                 )
@@ -1664,7 +1941,7 @@ struct CatalogGridView: View {
             }
         }
         .navigationTitle(section.title)
-        .navigationBarTitleDisplayMode(.large)
+        .navigationBarTitleDisplayMode(.inline)
         .onAppear {
             if !didInitialize {
                 didInitialize = true

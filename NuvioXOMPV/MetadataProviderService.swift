@@ -1032,44 +1032,62 @@ actor MetadataProviderService {
         genreIds: [Int] = [],
         providerId: Int? = nil,
         yearRange: (Int, Int)? = nil,
+        minRuntime: Int? = nil,
         maxRuntime: Int? = nil,
         minVoteAverage: Double? = nil,
         sortBy: String = "popularity.desc",
+        maxPages: Int = 2,
         credential: String,
         language: String = "en-US"
     ) async -> [MetaPreview] {
         let pathType = mediaType == "series" || mediaType == "tv" ? "tv" : "movie"
-        var items: [URLQueryItem] = [
+        var baseItems: [URLQueryItem] = [
             URLQueryItem(name: "sort_by", value: sortBy),
             URLQueryItem(name: "language", value: language),
-            URLQueryItem(name: "vote_count.gte", value: "40"),
-            URLQueryItem(name: "page", value: "1")
+            URLQueryItem(name: "vote_count.gte", value: "5")
         ]
         if !genreIds.isEmpty {
-            items.append(URLQueryItem(name: "with_genres", value: genreIds.map(String.init).joined(separator: ",")))
+            // Use OR ("|") so multi-genre moods & pills return rich catalogs instead of near-empty intersections.
+            baseItems.append(URLQueryItem(name: "with_genres", value: genreIds.map(String.init).joined(separator: "|")))
         }
         if let providerId {
-            items.append(URLQueryItem(name: "with_watch_providers", value: String(providerId)))
-            items.append(URLQueryItem(name: "watch_region", value: "US"))
+            baseItems.append(URLQueryItem(name: "with_watch_providers", value: String(providerId)))
+            baseItems.append(URLQueryItem(name: "watch_region", value: "US"))
         }
         if let (startYear, endYear) = yearRange {
             let dateKey = pathType == "tv" ? "first_air_date" : "primary_release_date"
-            items.append(URLQueryItem(name: "\(dateKey).gte", value: "\(startYear)-01-01"))
-            items.append(URLQueryItem(name: "\(dateKey).lte", value: "\(endYear)-12-31"))
+            baseItems.append(URLQueryItem(name: "\(dateKey).gte", value: "\(startYear)-01-01"))
+            baseItems.append(URLQueryItem(name: "\(dateKey).lte", value: "\(endYear)-12-31"))
+        }
+        if let minRuntime, pathType == "movie" {
+            baseItems.append(URLQueryItem(name: "with_runtime.gte", value: String(minRuntime)))
         }
         if let maxRuntime, pathType == "movie" {
-            items.append(URLQueryItem(name: "with_runtime.lte", value: String(maxRuntime)))
+            baseItems.append(URLQueryItem(name: "with_runtime.lte", value: String(maxRuntime)))
         }
         if let minVoteAverage {
-            items.append(URLQueryItem(name: "vote_average.gte", value: String(format: "%.1f", minVoteAverage)))
+            baseItems.append(URLQueryItem(name: "vote_average.gte", value: String(format: "%.1f", minVoteAverage)))
         }
-        guard let req = buildTMDBRequest(path: "/discover/\(pathType)", queryItems: items, rawCredential: credential),
-              let (data, resp) = try? await URLSession.shared.data(for: req),
-              (resp as? HTTPURLResponse)?.statusCode == 200,
-              let decoded = try? JSONDecoder().decode(TMDBSearchResponse.self, from: data) else {
-            return []
+        let pageCount = max(1, min(maxPages, 6))
+        var seen = Set<String>()
+        var combined: [MetaPreview] = []
+        for page in 1...pageCount {
+            var pageItems = baseItems
+            pageItems.append(URLQueryItem(name: "page", value: String(page)))
+            guard let req = buildTMDBRequest(path: "/discover/\(pathType)", queryItems: pageItems, rawCredential: credential),
+                  let (data, resp) = try? await URLSession.shared.data(for: req),
+                  (resp as? HTTPURLResponse)?.statusCode == 200,
+                  let decoded = try? JSONDecoder().decode(TMDBSearchResponse.self, from: data) else {
+                break
+            }
+            let mapped = mapTMDBSearchResults(decoded.results ?? [], fallbackType: pathType)
+            if mapped.isEmpty { break }
+            for item in mapped where seen.insert(item.stableKey).inserted {
+                combined.append(item)
+            }
+            if page >= (decoded.totalPages ?? page) { break }
         }
-        return mapTMDBSearchResults(decoded.results ?? [], fallbackType: pathType)
+        return combined
     }
 
     func fetchRecommendations(for item: MetaPreview, credential: String, language: String = "en-US") async -> [MetaPreview] {
@@ -1097,5 +1115,73 @@ actor MetadataProviderService {
             return []
         }
         return mapTMDBSearchResults(decoded.results ?? [], fallbackType: tmdbType)
+    }
+
+    struct SearchPersonResult: Identifiable, Hashable {
+        let id: Int
+        let name: String
+        let profilePath: String?
+        let department: String
+
+        var profileURL: URL? {
+            guard let profilePath, !profilePath.isEmpty else { return nil }
+            return URL(string: "https://image.tmdb.org/t/p/w185\(profilePath)")
+        }
+    }
+
+    private struct TMDBPersonSearchResponse: Decodable {
+        struct Person: Decodable {
+            let id: Int
+            let name: String
+            let profilePath: String?
+            let knownForDepartment: String?
+
+            enum CodingKeys: String, CodingKey {
+                case id, name
+                case profilePath = "profile_path"
+                case knownForDepartment = "known_for_department"
+            }
+        }
+        let results: [Person]?
+    }
+
+    func searchPeople(query: String, credential: String, language: String = "en-US") async -> [SearchPersonResult] {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.count >= 2 else { return [] }
+        let items = [
+            URLQueryItem(name: "query", value: trimmed),
+            URLQueryItem(name: "language", value: language),
+            URLQueryItem(name: "page", value: "1"),
+            URLQueryItem(name: "include_adult", value: "false")
+        ]
+        guard let req = buildTMDBRequest(path: "/search/person", queryItems: items, rawCredential: credential),
+              let (data, resp) = try? await URLSession.shared.data(for: req),
+              (resp as? HTTPURLResponse)?.statusCode == 200,
+              let decoded = try? JSONDecoder().decode(TMDBPersonSearchResponse.self, from: data) else {
+            return []
+        }
+        return (decoded.results ?? []).prefix(15).map {
+            SearchPersonResult(
+                id: $0.id,
+                name: $0.name,
+                profilePath: $0.profilePath,
+                department: $0.knownForDepartment ?? "Cast & Crew"
+            )
+        }
+    }
+
+    func fetchUpcomingReleases(credential: String, language: String = "en-US") async -> [MetaPreview] {
+        let items = [
+            URLQueryItem(name: "language", value: language),
+            URLQueryItem(name: "page", value: "1"),
+            URLQueryItem(name: "region", value: "US")
+        ]
+        guard let req = buildTMDBRequest(path: "/movie/upcoming", queryItems: items, rawCredential: credential),
+              let (data, resp) = try? await URLSession.shared.data(for: req),
+              (resp as? HTTPURLResponse)?.statusCode == 200,
+              let decoded = try? JSONDecoder().decode(TMDBSearchResponse.self, from: data) else {
+            return []
+        }
+        return mapTMDBSearchResults(decoded.results ?? [], fallbackType: "movie")
     }
 }

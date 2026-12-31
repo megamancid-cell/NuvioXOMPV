@@ -12,8 +12,11 @@ struct NuvioXOApp: App {
                 RootTabView()
                     .environmentObject(store)
 
-                if showLaunchSplash {
-                    IconMatchedLaunchSplashView(accent: store.theme.accent) {
+                if showLaunchSplash && store.introSplashTheme != "Instant" {
+                    IconMatchedLaunchSplashView(
+                        accent: store.theme.accent,
+                        splashTheme: store.introSplashTheme
+                    ) {
                         showLaunchSplash = false
                     }
                     .zIndex(999)
@@ -27,11 +30,16 @@ struct NuvioXOApp: App {
 
 private struct IconMatchedLaunchSplashView: View {
     let accent: Color
+    var splashTheme: String = "Obsidian Glass"
     let onFinish: () -> Void
 
-    @State private var iconScale: CGFloat = 0.80
+    @State private var iconScale: CGFloat = 0.92
     @State private var iconOpacity: Double = 0.0
-    @State private var glowScale: CGFloat = 0.65
+    @State private var iconBlur: CGFloat = 6.0
+    @State private var wordmarkOpacity: Double = 0.0
+    @State private var wordmarkOffset: CGFloat = 6.0
+    @State private var shimmerOffset: CGFloat = -140.0
+    @State private var auraOpacity: Double = 0.0
     @State private var overlayOpacity: Double = 1.0
 
     private var activeIconImage: UIImage? {
@@ -44,16 +52,16 @@ private struct IconMatchedLaunchSplashView: View {
 
     var body: some View {
         ZStack {
-            Color(red: 0.024, green: 0.027, blue: 0.043)
+            Color(red: 0.020, green: 0.022, blue: 0.034)
                 .ignoresSafeArea()
 
             Circle()
-                .fill(accent.opacity(0.28))
-                .frame(width: 240, height: 240)
-                .blur(radius: 56)
-                .scaleEffect(glowScale)
+                .fill(accent.opacity(0.20))
+                .frame(width: 280, height: 280)
+                .blur(radius: 72)
+                .opacity(auraOpacity)
 
-            VStack(spacing: 16) {
+            VStack(spacing: 18) {
                 Group {
                     if let uiImage = activeIconImage {
                         Image(uiImage: uiImage)
@@ -61,45 +69,78 @@ private struct IconMatchedLaunchSplashView: View {
                             .scaledToFit()
                     } else {
                         ZStack {
-                            RoundedRectangle(cornerRadius: 24, style: .continuous)
+                            RoundedRectangle(cornerRadius: 23, style: .continuous)
                                 .fill(accent.gradient)
                             Image(systemName: "play.fill")
-                                .font(.system(size: 40, weight: .bold))
+                                .font(.system(size: 36, weight: .bold))
                                 .foregroundStyle(.white)
                         }
                     }
                 }
-                .frame(width: 104, height: 104)
-                .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
+                .frame(width: 92, height: 92)
+                .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+                .overlay {
+                    RoundedRectangle(cornerRadius: 22, style: .continuous)
+                        .fill(
+                            LinearGradient(
+                                colors: [.clear, .white.opacity(0.32), .clear],
+                                startPoint: .topLeading,
+                                endPoint: .bottomTrailing
+                            )
+                        )
+                        .frame(width: 60, height: 140)
+                        .rotationEffect(.degrees(18))
+                        .offset(x: shimmerOffset)
+                        .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+                        .allowsHitTesting(false)
+                }
                 .overlay(
-                    RoundedRectangle(cornerRadius: 24, style: .continuous)
-                        .strokeBorder(Color.white.opacity(0.18), lineWidth: 1)
+                    RoundedRectangle(cornerRadius: 22, style: .continuous)
+                        .strokeBorder(
+                            LinearGradient(
+                                colors: [.white.opacity(0.30), .white.opacity(0.06)],
+                                startPoint: .topLeading,
+                                endPoint: .bottomTrailing
+                            ),
+                            lineWidth: 0.8
+                        )
                 )
-                .shadow(color: accent.opacity(0.35), radius: 28, y: 10)
+                .shadow(color: accent.opacity(0.22), radius: 24, y: 12)
                 .scaleEffect(iconScale)
+                .blur(radius: iconBlur)
                 .opacity(iconOpacity)
 
-                Text("Nuvio XO")
-                    .font(.headline.weight(.bold))
-                    .foregroundStyle(.white.opacity(0.92))
-                    .opacity(iconOpacity)
+                Text("NUVIO XO")
+                    .font(.system(size: 13, weight: .semibold, design: .rounded))
+                    .tracking(2.6)
+                    .foregroundStyle(.white.opacity(0.84))
+                    .offset(y: wordmarkOffset)
+                    .opacity(wordmarkOpacity)
             }
         }
         .opacity(overlayOpacity)
         .allowsHitTesting(false)
         .task {
-            withAnimation(.spring(response: 0.45, dampingFraction: 0.72)) {
+            withAnimation(.timingCurve(0.22, 1, 0.36, 1, duration: 0.46)) {
                 iconScale = 1.0
                 iconOpacity = 1.0
-                glowScale = 1.15
+                iconBlur = 0.0
+                auraOpacity = 1.0
             }
-            try? await Task.sleep(nanoseconds: 620_000_000)
-            withAnimation(.easeInOut(duration: 0.28)) {
-                iconScale = 1.12
-                glowScale = 1.45
+            withAnimation(.timingCurve(0.22, 1, 0.36, 1, duration: 0.42).delay(0.12)) {
+                wordmarkOpacity = 1.0
+                wordmarkOffset = 0.0
+            }
+            withAnimation(.easeInOut(duration: 0.56).delay(0.16)) {
+                shimmerOffset = 140.0
+            }
+            try? await Task.sleep(nanoseconds: 720_000_000)
+            withAnimation(.timingCurve(0.4, 0, 0.2, 1, duration: 0.30)) {
+                iconScale = 1.03
+                auraOpacity = 0.0
                 overlayOpacity = 0.0
             }
-            try? await Task.sleep(nanoseconds: 300_000_000)
+            try? await Task.sleep(nanoseconds: 320_000_000)
             onFinish()
         }
     }

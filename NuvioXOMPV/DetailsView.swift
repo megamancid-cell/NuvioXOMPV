@@ -9,6 +9,10 @@ struct DetailsView: View {
     let preview: MetaPreview
 
     @State private var details: MetaDetails?
+    @State private var collectionReverseOrder: Bool = false
+    @State private var posterAccentColor: Color? = nil
+    @State private var posterAccentIsLight: Bool = false
+    @State private var showPinnedNavLogo: Bool = false
     @State private var isLoading: Bool = true
     @State private var selectedSeason: Int = 1
     @State private var expandSynopsis: Bool = false
@@ -18,6 +22,8 @@ struct DetailsView: View {
     @State private var activeHeroYouTubeKey: String?
     @State private var isHeroTrailerMuted: Bool = true
     @State private var trailerFilter: String = "Trailer"
+    @State private var watchedBounceCount: Int = 0
+    @State private var libraryBounceCount: Int = 0
 
     private var activeMeta: MetaPreview {
         details?.asPreview ?? preview
@@ -100,6 +106,19 @@ struct DetailsView: View {
             ScrollView(.vertical, showsIndicators: false) {
                 VStack(alignment: .leading, spacing: 18) {
                     headerArtworkHero
+                        .background(
+                            GeometryReader { geo in
+                                Color.clear
+                                    .onChange(of: geo.frame(in: .named("detailsScroll")).maxY) { _, maxY in
+                                        let shouldPin = store.pinLogoOnDetailScroll && maxY < 130
+                                        if shouldPin != showPinnedNavLogo {
+                                            withAnimation(.spring(response: 0.30, dampingFraction: 0.86)) {
+                                                showPinnedNavLogo = shouldPin
+                                            }
+                                        }
+                                    }
+                            }
+                        )
 
                     VStack(alignment: .leading, spacing: 16) {
                         actionButtons
@@ -162,11 +181,62 @@ struct DetailsView: View {
 
                         if store.tmdbUseCollections,
                            let collectionItems = details?.collectionItems, !collectionItems.isEmpty {
-                            relatedPosterStrip(
-                                title: details?.collectionName ?? "Collection",
-                                items: collectionItems,
-                                showTMDBFooter: false
-                            )
+                            let sortedCollection = collectionItems.sorted { lhs, rhs in
+                                let ly = Int((lhs.releaseInfo ?? "").prefix(4)) ?? 9999
+                                let ry = Int((rhs.releaseInfo ?? "").prefix(4)) ?? 9999
+                                return collectionReverseOrder ? (ly > ry) : (ly < ry)
+                            }
+                            let watchedCount = collectionItems.filter { store.isWatched($0) }.count
+                            let progress = collectionItems.isEmpty ? 0.0 : Double(watchedCount) / Double(collectionItems.count)
+
+                            VStack(alignment: .leading, spacing: 8) {
+                                HStack(spacing: 8) {
+                                    Text(details?.collectionName ?? "Collection")
+                                        .font(.headline.weight(.bold))
+                                        .foregroundStyle(.white)
+                                    Text("\(watchedCount)/\(collectionItems.count)")
+                                        .font(.caption2.weight(.bold).monospacedDigit())
+                                        .foregroundStyle(store.theme.accent)
+                                        .padding(.horizontal, 7)
+                                        .padding(.vertical, 2)
+                                        .background(store.theme.accent.opacity(0.16), in: Capsule())
+                                    Spacer()
+                                    Button {
+                                        withAnimation(.easeInOut(duration: 0.2)) {
+                                            collectionReverseOrder.toggle()
+                                        }
+                                    } label: {
+                                        Label(
+                                            collectionReverseOrder ? "Newest" : "Watch Order",
+                                            systemImage: "arrow.up.arrow.down"
+                                        )
+                                        .font(.caption2.weight(.semibold))
+                                        .foregroundStyle(.white.opacity(0.88))
+                                        .padding(.horizontal, 8)
+                                        .padding(.vertical, 4)
+                                        .background(Color.white.opacity(0.10), in: Capsule())
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                                .padding(.horizontal, 16)
+
+                                GeometryReader { geo in
+                                    ZStack(alignment: .leading) {
+                                        Capsule().fill(Color.white.opacity(0.14))
+                                        Capsule()
+                                            .fill(store.theme.accent)
+                                            .frame(width: max(watchedCount > 0 ? 8 : 0, geo.size.width * progress))
+                                    }
+                                }
+                                .frame(height: 4)
+                                .padding(.horizontal, 16)
+
+                                relatedPosterStrip(
+                                    title: "",
+                                    items: sortedCollection,
+                                    showTMDBFooter: false
+                                )
+                            }
                         }
 
                         if store.tmdbUseMoreLikeThis,
@@ -188,7 +258,40 @@ struct DetailsView: View {
             .ignoresSafeArea(edges: .top)
         }
         .navigationBarTitleDisplayMode(.inline)
-        .toolbarBackground(.hidden, for: .navigationBar)
+        .toolbarBackground(showPinnedNavLogo ? .visible : .hidden, for: .navigationBar)
+        .toolbarBackground(.ultraThinMaterial, for: .navigationBar)
+        .toolbar {
+            ToolbarItem(placement: .principal) {
+                if store.pinLogoOnDetailScroll && showPinnedNavLogo {
+                    Group {
+                        if let logoRaw = details?.logo ?? preview.logo,
+                           !logoRaw.isEmpty,
+                           let logoURL = URL(string: logoRaw) {
+                            AsyncImage(url: logoURL) { phase in
+                                switch phase {
+                                case .success(let img):
+                                    img
+                                        .resizable()
+                                        .scaledToFit()
+                                        .frame(maxWidth: 165, maxHeight: 30)
+                                default:
+                                    Text(activeMeta.name)
+                                        .font(.subheadline.weight(.bold))
+                                        .foregroundStyle(.white)
+                                        .lineLimit(1)
+                                }
+                            }
+                        } else {
+                            Text(activeMeta.name)
+                                .font(.subheadline.weight(.bold))
+                                .foregroundStyle(.white)
+                                .lineLimit(1)
+                        }
+                    }
+                    .transition(.opacity.combined(with: .scale(scale: 0.90)))
+                }
+            }
+        }
         .onAppear {
             store.activeDetailCount += 1
             if details == nil, let cached = store.cachedDetails(for: preview) {
@@ -316,6 +419,7 @@ struct DetailsView: View {
                             .transition(.opacity)
                     }
                 }
+                .xoSpotlightDrift(enabled: store.spotlightKenBurnsEnabled && heroTrailerPlayer == nil && activeHeroYouTubeKey == nil)
                 .frame(width: geo.size.width, height: stretchedHeight, alignment: .top)
                 .animation(.easeInOut(duration: 0.25), value: heroTextlessPosterURL)
                 .clipped()
@@ -418,6 +522,93 @@ struct DetailsView: View {
 
     // MARK: - Full-Width Play Pill & Circular Icon Action Row
 
+    private var pageAccent: Color {
+        posterAccentColor ?? store.theme.accent
+    }
+
+    private func loadPosterDominantAccent() {
+        let raw = details?.poster ?? preview.poster ?? details?.background ?? preview.background
+        guard let raw, let url = URL(string: raw) else { return }
+        Task {
+            guard let (data, _) = try? await URLSession.shared.data(from: url),
+                  let image = UIImage(data: data),
+                  let result = Self.extractDominantVibrantColor(from: image) else { return }
+            await MainActor.run {
+                withAnimation(.easeInOut(duration: 0.45)) {
+                    posterAccentColor = result.color
+                    posterAccentIsLight = result.isLight
+                }
+            }
+        }
+    }
+
+    private static func extractDominantVibrantColor(from image: UIImage) -> (color: Color, isLight: Bool)? {
+        guard let cg = image.cgImage else { return nil }
+        let w = 24
+        let h = 24
+        let bytesPerRow = 4 * w
+        var buffer = [UInt8](repeating: 0, count: h * bytesPerRow)
+        guard let ctx = CGContext(
+            data: &buffer,
+            width: w,
+            height: h,
+            bitsPerComponent: 8,
+            bytesPerRow: bytesPerRow,
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else { return nil }
+        ctx.draw(cg, in: CGRect(x: 0, y: 0, width: w, height: h))
+
+        var bestScore: Double = -1
+        var sumR: Double = 0, sumG: Double = 0, sumB: Double = 0, count: Double = 0
+        var bestR: Double = 0.04, bestG: Double = 0.52, bestB: Double = 1.0
+
+        for y in 0..<h {
+            for x in 0..<w {
+                let i = (y * w + x) * 4
+                let r = Double(buffer[i]) / 255.0
+                let g = Double(buffer[i + 1]) / 255.0
+                let b = Double(buffer[i + 2]) / 255.0
+                let maxC = max(r, g, b)
+                let minC = min(r, g, b)
+                let delta = maxC - minC
+                let sat = maxC == 0 ? 0 : delta / maxC
+                let lum = 0.2126 * r + 0.7152 * g + 0.0722 * b
+                sumR += r; sumG += g; sumB += b; count += 1
+
+                // Prefer vibrant mid-tone colors (avoid pure black, pure white, muddy gray)
+                if lum > 0.14 && lum < 0.88 && sat > 0.22 {
+                    let score = sat * (1.0 - abs(lum - 0.52))
+                    if score > bestScore {
+                        bestScore = score
+                        bestR = r; bestG = g; bestB = b
+                    }
+                }
+            }
+        }
+
+        if bestScore < 0 && count > 0 {
+            bestR = sumR / count
+            bestG = sumG / count
+            bestB = sumB / count
+        }
+
+        let uiColor = UIColor(red: bestR, green: bestG, blue: bestB, alpha: 1.0)
+        var hue: CGFloat = 0, sat: CGFloat = 0, bri: CGFloat = 0, alp: CGFloat = 1
+        uiColor.getHue(&hue, saturation: &sat, brightness: &bri, alpha: &alp)
+        // Ensure punchy visibility on dark UI
+        let tuned = UIColor(
+            hue: hue,
+            saturation: min(0.95, max(0.35, sat * 1.15)),
+            brightness: min(0.92, max(0.50, bri * 1.1)),
+            alpha: 1.0
+        )
+        var tr: CGFloat = 0, tg: CGFloat = 0, tb: CGFloat = 0, ta: CGFloat = 1
+        tuned.getRed(&tr, green: &tg, blue: &tb, alpha: &ta)
+        let finalLum = 0.2126 * Double(tr) + 0.7152 * Double(tg) + 0.0722 * Double(tb)
+        return (Color(tuned), finalLum > 0.62)
+    }
+
     private var actionButtons: some View {
         VStack(spacing: 14) {
             Button {
@@ -430,10 +621,11 @@ struct DetailsView: View {
                     systemImage: isWatchedMovie ? "arrow.counterclockwise" : "play.fill"
                 )
                     .font(.headline.weight(.bold))
-                    .foregroundStyle(.white)
+                    .foregroundStyle(posterAccentIsLight ? .black : .white)
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 14)
-                    .background(Color(hex: 0x0A84FF), in: Capsule())
+                    .background(pageAccent, in: Capsule())
+                    .shadow(color: pageAccent.opacity(0.38), radius: 12, y: 4)
             }
 
             if store.iconActionRow {
@@ -454,19 +646,25 @@ struct DetailsView: View {
 
                     circularActionButton(
                         icon: store.isWatched(activeMeta) ? "eye.fill" : "eye.slash",
-                        tint: store.isWatched(activeMeta) ? .green : .white
+                        tint: store.isWatched(activeMeta) ? .green : .white,
+                        bounceTrigger: watchedBounceCount
                     ) {
+                        watchedBounceCount += 1
+                        XOHaptics.light()
                         store.toggleWatched(activeMeta)
                     }
 
                     circularActionButton(
                         icon: store.isInLibrary(activeMeta) ? "checkmark" : "plus",
-                        tint: store.isInLibrary(activeMeta) ? store.theme.accent : .white
+                        tint: store.isInLibrary(activeMeta) ? pageAccent : .white,
+                        bounceTrigger: libraryBounceCount
                     ) {
+                        libraryBounceCount += 1
+                        XOHaptics.light()
                         store.toggleLibrary(activeMeta)
                     }
 
-                    circularActionButton(icon: "play.tv", tint: store.theme.accent) {
+                    circularActionButton(icon: "play.tv", tint: pageAccent) {
                         launchTrailer()
                     }
 
@@ -474,13 +672,22 @@ struct DetailsView: View {
                 }
             }
         }
+        .onAppear {
+            if posterAccentColor == nil {
+                loadPosterDominantAccent()
+            }
+        }
+        .onChange(of: details?.poster) { _, _ in
+            loadPosterDominantAccent()
+        }
     }
 
-    private func circularActionButton(icon: String, tint: Color = .white, action: @escaping () -> Void) -> some View {
+    private func circularActionButton(icon: String, tint: Color = .white, bounceTrigger: Int = 0, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Image(systemName: icon)
                 .font(.subheadline.weight(.semibold))
                 .foregroundStyle(tint)
+                .symbolEffect(.bounce, value: bounceTrigger)
                 .frame(width: 46, height: 46)
                 .background(Color.white.opacity(0.11), in: Circle())
         }
@@ -881,16 +1088,35 @@ struct DetailsView: View {
                     .padding(.trailing, 8)
                 }
 
+                if seasons.count > 1 {
+                    Button {
+                        XOHaptics.selection()
+                        withAnimation(.spring(response: 0.28, dampingFraction: 0.84)) {
+                            store.seasonsDisplayPosters.toggle()
+                        }
+                    } label: {
+                        Text(store.seasonsDisplayPosters ? "Posters" : "Text")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.white.opacity(0.92))
+                            .padding(.horizontal, 11)
+                            .padding(.vertical, 5)
+                            .background(Color.white.opacity(0.12), in: Capsule())
+                            .overlay(Capsule().strokeBorder(Color.white.opacity(0.18), lineWidth: 0.6))
+                    }
+                    .buttonStyle(.plain)
+                    .padding(.trailing, 4)
+                }
+
                 Menu {
                     ForEach(seasons, id: \.self) { season in
-                        Button("Season \(season)") {
+                        Button(season == 0 ? "Specials" : "Season \(season)") {
                             selectedSeason = season
                         }
                     }
                 } label: {
-                    Label("Season \(selectedSeason)", systemImage: "chevron.down")
+                    Label(selectedSeason == 0 ? "Specials" : "Season \(selectedSeason)", systemImage: "chevron.down")
                         .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(store.theme.accent)
+                        .foregroundStyle(pageAccent)
                 }
 
                 let allSeasonWatched = !episodesForSelectedSeason.isEmpty && episodesForSelectedSeason.allSatisfy {
@@ -920,6 +1146,91 @@ struct DetailsView: View {
                         .foregroundStyle(.white.opacity(0.85))
                 }
                 .padding(.leading, 6)
+            }
+
+            if seasons.count > 1 {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    if store.seasonsDisplayPosters {
+                        LazyHStack(spacing: 10) {
+                            ForEach(seasons, id: \.self) { season in
+                                let isSelected = selectedSeason == season
+                                let seasonTitle = season == 0 ? "Specials" : "Season \(season)"
+                                let seasonThumb: String? = (details?.videos ?? [])
+                                    .first(where: { $0.seasonNumber == season && ($0.thumbnail?.isEmpty == false) })?.thumbnail
+                                    ?? details?.poster
+                                    ?? preview.poster
+                                    ?? details?.background
+                                Button {
+                                    XOHaptics.selection()
+                                    withAnimation(.easeInOut(duration: 0.2)) {
+                                        selectedSeason = season
+                                    }
+                                } label: {
+                                    VStack(spacing: 6) {
+                                        AsyncImage(url: URL(string: seasonThumb ?? "")) { phase in
+                                            switch phase {
+                                            case .success(let img):
+                                                img.resizable().scaledToFill()
+                                            default:
+                                                Rectangle().fill(store.theme.card)
+                                            }
+                                        }
+                                        .frame(width: 90, height: 128)
+                                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                                        .overlay(
+                                            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                                .strokeBorder(
+                                                    isSelected ? pageAccent : Color.white.opacity(0.14),
+                                                    lineWidth: isSelected ? 2.2 : 0.7
+                                                )
+                                        )
+                                        .opacity(isSelected ? 1.0 : 0.72)
+
+                                        Text(seasonTitle)
+                                            .font(.caption.weight(isSelected ? .bold : .medium))
+                                            .foregroundStyle(isSelected ? .white : .white.opacity(0.68))
+                                            .lineLimit(1)
+                                    }
+                                    .frame(width: 90)
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                        .padding(.vertical, 2)
+                    } else {
+                        LazyHStack(spacing: 8) {
+                            ForEach(seasons, id: \.self) { season in
+                                let isSelected = selectedSeason == season
+                                let seasonTitle = season == 0 ? "Specials" : "Season \(season)"
+                                Button {
+                                    XOHaptics.selection()
+                                    withAnimation(.easeInOut(duration: 0.2)) {
+                                        selectedSeason = season
+                                    }
+                                } label: {
+                                    Text(seasonTitle)
+                                        .font(.subheadline.weight(isSelected ? .bold : .medium))
+                                        .foregroundStyle(isSelected ? .white : .white.opacity(0.68))
+                                        .fixedSize(horizontal: true, vertical: false)
+                                        .padding(.horizontal, 14)
+                                        .padding(.vertical, 8)
+                                        .background(
+                                            isSelected ? pageAccent.opacity(0.28) : Color.white.opacity(0.08),
+                                            in: Capsule()
+                                        )
+                                        .overlay(
+                                            Capsule().strokeBorder(
+                                                isSelected ? pageAccent.opacity(0.75) : Color.white.opacity(0.12),
+                                                lineWidth: isSelected ? 1 : 0.6
+                                            )
+                                        )
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                        .padding(.vertical, 2)
+                    }
+                }
             }
 
             if store.episodeCardStyleRaw == "Horizontal" {
@@ -1056,6 +1367,29 @@ struct DetailsView: View {
         .frame(width: 210)
     }
 
+    private func formattedAirDateInfo(_ raw: String?) -> (text: String, isUpcoming: Bool)? {
+        guard let raw = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else {
+            return nil
+        }
+        let isoFull = ISO8601DateFormatter()
+        isoFull.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        let isoBasic = ISO8601DateFormatter()
+        isoBasic.formatOptions = [.withInternetDateTime]
+        let ymd = DateFormatter()
+        ymd.locale = Locale(identifier: "en_US_POSIX")
+        ymd.dateFormat = "yyyy-MM-dd"
+
+        let date = isoFull.date(from: raw) ?? isoBasic.date(from: raw) ?? ymd.date(from: String(raw.prefix(10)))
+        guard let date else {
+            return (String(raw.prefix(10)), false)
+        }
+        let out = DateFormatter()
+        out.dateFormat = "MMM d, yyyy"
+        let isUpcoming = date > Date()
+        let formatted = out.string(from: date)
+        return (isUpcoming ? "Airs \(formatted)" : formatted, isUpcoming)
+    }
+
     private func episodeRow(_ ep: MetaVideo) -> some View {
         HStack(spacing: 12) {
             AsyncImage(url: URL(string: ep.thumbnail ?? preview.background ?? "")) { phase in
@@ -1081,7 +1415,7 @@ struct DetailsView: View {
                             ZStack(alignment: .leading) {
                                 Capsule().fill(Color.white.opacity(0.28))
                                 Capsule()
-                                    .fill(ratio >= 0.98 ? Color.green : store.theme.accent)
+                                    .fill(ratio >= 0.98 ? Color.green : pageAccent)
                                     .frame(width: max(4, geo.size.width * ratio))
                             }
                         }
@@ -1092,9 +1426,11 @@ struct DetailsView: View {
                 }
             }
 
+            let epRatio = store.episodeProgressRatio(meta: activeMeta, season: ep.seasonNumber, episode: ep.episodeNumber)
+            let hideSpoilerText = store.blurUnwatchedSpoilers && epRatio < 0.90
             VStack(alignment: .leading, spacing: 4) {
                 HStack(spacing: 6) {
-                    Text("\(ep.episodeNumber). \(ep.displayTitle)")
+                    Text(hideSpoilerText ? "\(ep.episodeNumber). Episode \(ep.episodeNumber)" : "\(ep.episodeNumber). \(ep.displayTitle)")
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(.white)
                         .lineLimit(1)
@@ -1104,7 +1440,23 @@ struct DetailsView: View {
                     }
                 }
 
-                if store.showEpisodeDescriptions, let overview = ep.overview, !overview.isEmpty {
+                if let airInfo = formattedAirDateInfo(ep.released) {
+                    HStack(spacing: 6) {
+                        Label(airInfo.text, systemImage: "calendar")
+                            .font(.caption2.weight(.medium))
+                            .foregroundStyle(airInfo.isUpcoming ? pageAccent : .white.opacity(0.60))
+                        if airInfo.isUpcoming {
+                            Text("UPCOMING")
+                                .font(.system(size: 8.5, weight: .bold))
+                                .foregroundStyle(.black)
+                                .padding(.horizontal, 5)
+                                .padding(.vertical, 1.5)
+                                .background(pageAccent, in: Capsule())
+                        }
+                    }
+                }
+
+                if store.showEpisodeDescriptions, !hideSpoilerText, let overview = ep.overview, !overview.isEmpty {
                     Text(overview)
                         .font(.caption)
                         .foregroundStyle(.secondary)
@@ -1237,18 +1589,72 @@ struct TrailerPlayerSheet: View {
 private struct TrailerWebView: UIViewRepresentable {
     let url: URL
 
+    private func extractYouTubeKey(from url: URL) -> String? {
+        let host = (url.host ?? "").lowercased()
+        let pathParts = url.pathComponents.filter { $0 != "/" }
+        if host.contains("youtu.be") {
+            return pathParts.first
+        }
+        if host.contains("youtube.com") || host.contains("youtube-nocookie.com") {
+            if let embedIdx = pathParts.firstIndex(of: "embed"), embedIdx + 1 < pathParts.count {
+                return pathParts[embedIdx + 1]
+            }
+            if let v = URLComponents(url: url, resolvingAgainstBaseURL: false)?
+                .queryItems?.first(where: { $0.name == "v" })?.value, !v.isEmpty {
+                return v
+            }
+            if let shortsIdx = pathParts.firstIndex(of: "shorts"), shortsIdx + 1 < pathParts.count {
+                return pathParts[shortsIdx + 1]
+            }
+        }
+        return nil
+    }
+
     func makeUIView(context: Context) -> WKWebView {
         let config = WKWebViewConfiguration()
         config.allowsInlineMediaPlayback = true
         config.mediaTypesRequiringUserActionForPlayback = []
         let webView = WKWebView(frame: .zero, configuration: config)
+        webView.customUserAgent = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1"
         webView.backgroundColor = .black
         webView.isOpaque = false
-        webView.load(URLRequest(url: url))
+        webView.scrollView.isScrollEnabled = false
+        webView.scrollView.backgroundColor = .black
+
+        if let key = extractYouTubeKey(from: url) {
+            let safeKey = key.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? key
+            let embedSrc = "https://www.youtube-nocookie.com/embed/\(safeKey)?autoplay=1&playsinline=1&rel=0&modestbranding=1&fs=1&enablejsapi=1&origin=https://www.youtube-nocookie.com"
+            let html = """
+            <!DOCTYPE html>
+            <html>
+            <head>
+            <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+            <meta name="referrer" content="strict-origin-when-cross-origin">
+            <style>
+            html, body { margin: 0; padding: 0; width: 100%; height: 100%; background: #000; overflow: hidden; }
+            iframe { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; }
+            </style>
+            </head>
+            <body>
+            <iframe src="\(embedSrc)" referrerpolicy="strict-origin-when-cross-origin" allow="autoplay; encrypted-media; picture-in-picture; fullscreen" allowfullscreen></iframe>
+            </body>
+            </html>
+            """
+            webView.loadHTMLString(html, baseURL: URL(string: "https://www.youtube-nocookie.com"))
+        } else {
+            var request = URLRequest(url: url)
+            request.setValue("https://www.youtube-nocookie.com/", forHTTPHeaderField: "Referer")
+            webView.load(request)
+        }
         return webView
     }
 
     func updateUIView(_ uiView: WKWebView, context: Context) {}
+
+    static func dismantleUIView(_ uiView: WKWebView, coordinator: ()) {
+        uiView.stopLoading()
+        uiView.loadHTMLString("", baseURL: nil)
+    }
 }
 
 
@@ -1649,9 +2055,26 @@ struct StreamsSheetView: View {
         }
     }
 
+    private func streamHealthColor(_ stream: StreamItem) -> Color {
+        let info = (stream.displayName + " " + stream.displayDescription).lowercased()
+        let isVeryHeavy = info.contains("remux") || info.contains("80 gb") || info.contains("70 gb") || info.contains("60 gb")
+        if stream.isCached && !isVeryHeavy {
+            return .green
+        }
+        if stream.isCached || info.contains("1080p") || info.contains("720p") {
+            return .yellow
+        }
+        return .red
+    }
+
     private func streamRow(_ stream: StreamItem) -> some View {
         VStack(alignment: .leading, spacing: 6) {
-            HStack {
+            HStack(spacing: 6) {
+                let health = streamHealthColor(stream)
+                Circle()
+                    .fill(health)
+                    .frame(width: 7, height: 7)
+                    .accessibilityLabel(health == .green ? "Fast stream" : (health == .yellow ? "Moderate stream" : "Heavy or uncached stream"))
                 Text(stream.displayName)
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(.white)
@@ -1825,6 +2248,46 @@ struct ActorDetailsView: View {
                         ProgressView("Loading filmography…")
                             .tint(store.theme.accent)
                     } else if let credits = profile?.credits, !credits.isEmpty {
+                        let seenMatches = credits.filter { item in
+                            store.isWatched(item) || store.isInLibrary(item)
+                        }
+                        if !seenMatches.isEmpty {
+                            VStack(alignment: .leading, spacing: 10) {
+                                HStack(spacing: 6) {
+                                    Image(systemName: "person.line.dotted.person.fill")
+                                        .font(.caption.weight(.bold))
+                                        .foregroundStyle(store.theme.accent)
+                                    Text("Where You've Seen Them")
+                                        .font(.headline)
+                                        .foregroundStyle(.white)
+                                    Text("\(seenMatches.count)")
+                                        .font(.caption2.weight(.bold).monospacedDigit())
+                                        .foregroundStyle(store.theme.accent)
+                                        .padding(.horizontal, 6)
+                                        .padding(.vertical, 2)
+                                        .background(store.theme.accent.opacity(0.16), in: Capsule())
+                                }
+                                ScrollView(.horizontal, showsIndicators: false) {
+                                    LazyHStack(spacing: 12) {
+                                        ForEach(seenMatches) { item in
+                                            NavigationLink {
+                                                DetailsView(preview: item)
+                                            } label: {
+                                                PosterCardView(
+                                                    item: item,
+                                                    width: 104,
+                                                    badgeText: store.isWatched(item) ? "WATCHED" : "SAVED",
+                                                    isWatched: store.isWatched(item),
+                                                    dimIfWatched: false
+                                                )
+                                            }
+                                            .buttonStyle(.plain)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
                         VStack(alignment: .leading, spacing: 12) {
                             Text("Known For")
                                 .font(.headline)
@@ -1875,6 +2338,7 @@ struct ProductionCompanyDetailView: View {
     @State private var topRatedMovies: [MetaPreview] = []
     @State private var popularSeries: [MetaPreview] = []
     @State private var isLoading: Bool = true
+    @State private var showTimelineMode: Bool = false
 
     var body: some View {
         ZStack {
@@ -1950,14 +2414,78 @@ struct ProductionCompanyDetailView: View {
                             .frame(maxWidth: .infinity)
                             .padding(.top, 30)
                     } else {
-                        if !popularMovies.isEmpty {
-                            companyShelf(title: "Movies • Popular", items: popularMovies)
+                        let allUnique: [MetaPreview] = {
+                            var seen = Set<String>()
+                            var out: [MetaPreview] = []
+                            for item in (popularMovies + topRatedMovies + popularSeries) {
+                                if seen.insert(item.stableKey).inserted { out.append(item) }
+                            }
+                            return out
+                        }()
+                        if !allUnique.isEmpty {
+                            let watchedCount = allUnique.filter { store.isWatched($0) }.count
+                            let ratings = allUnique.compactMap { Double($0.imdbRating ?? "") }.filter { $0 > 0 }
+                            let avgRating = ratings.isEmpty ? nil : ratings.reduce(0, +) / Double(ratings.count)
+                            let pct = Double(watchedCount) / Double(allUnique.count)
+
+                            VStack(alignment: .leading, spacing: 10) {
+                                HStack {
+                                    Label("Deep Dive Progress", systemImage: "timeline.selection")
+                                        .font(.subheadline.weight(.bold))
+                                        .foregroundStyle(.white)
+                                    Spacer()
+                                    if let avgRating {
+                                        Text(String(format: "Avg ★ %.1f", avgRating))
+                                            .font(.caption2.weight(.bold).monospacedDigit())
+                                            .foregroundStyle(.yellow)
+                                    }
+                                    Text("\(watchedCount)/\(allUnique.count)")
+                                        .font(.caption2.weight(.bold).monospacedDigit())
+                                        .foregroundStyle(store.theme.accent)
+                                }
+
+                                GeometryReader { geo in
+                                    ZStack(alignment: .leading) {
+                                        Capsule().fill(Color.white.opacity(0.14))
+                                        Capsule()
+                                            .fill(store.theme.accent)
+                                            .frame(width: max(watchedCount > 0 ? 8 : 0, geo.size.width * pct))
+                                    }
+                                }
+                                .frame(height: 5)
+
+                                Picker("View", selection: $showTimelineMode) {
+                                    Text("Shelves").tag(false)
+                                    Text("Chronological Timeline").tag(true)
+                                }
+                                .pickerStyle(.segmented)
+                            }
+                            .padding(14)
+                            .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                            .padding(.horizontal, 16)
                         }
-                        if !topRatedMovies.isEmpty {
-                            companyShelf(title: "Movies • Top Rated", items: topRatedMovies)
-                        }
-                        if !popularSeries.isEmpty {
-                            companyShelf(title: "Series • Popular", items: popularSeries)
+
+                        if showTimelineMode {
+                            let timeline = (popularMovies + topRatedMovies + popularSeries)
+                                .reduce(into: [MetaPreview]()) { acc, item in
+                                    if !acc.contains(where: { $0.stableKey == item.stableKey }) { acc.append(item) }
+                                }
+                                .sorted {
+                                    (Int(($0.releaseInfo ?? "").prefix(4)) ?? 9999) < (Int(($1.releaseInfo ?? "").prefix(4)) ?? 9999)
+                                }
+                            if !timeline.isEmpty {
+                                companyShelf(title: "Release Timeline", items: timeline)
+                            }
+                        } else {
+                            if !popularMovies.isEmpty {
+                                companyShelf(title: "Movies • Popular", items: popularMovies)
+                            }
+                            if !topRatedMovies.isEmpty {
+                                companyShelf(title: "Movies • Top Rated", items: topRatedMovies)
+                            }
+                            if !popularSeries.isEmpty {
+                                companyShelf(title: "Series • Popular", items: popularSeries)
+                            }
                         }
                     }
                 }
@@ -2010,5 +2538,42 @@ struct ProductionCompanyDetailView: View {
                 .padding(.horizontal, 16)
             }
         }
+    }
+}
+
+
+// MARK: - Spotlight Focus (Ken Burns Drift)
+
+private struct SpotlightDriftModifier: ViewModifier {
+    let enabled: Bool
+    @State private var drifted: Bool = false
+
+    func body(content: Content) -> some View {
+        content
+            .scaleEffect(enabled && drifted ? 1.06 : 1.0)
+            .offset(x: enabled && drifted ? -6 : 0, y: enabled && drifted ? -4 : 0)
+            .onAppear {
+                guard enabled else { return }
+                withAnimation(.easeInOut(duration: 12.0).repeatForever(autoreverses: true)) {
+                    drifted = true
+                }
+            }
+            .onChange(of: enabled) { _, isOn in
+                if isOn {
+                    withAnimation(.easeInOut(duration: 12.0).repeatForever(autoreverses: true)) {
+                        drifted = true
+                    }
+                } else {
+                    withAnimation(.easeOut(duration: 0.35)) {
+                        drifted = false
+                    }
+                }
+            }
+    }
+}
+
+extension View {
+    func xoSpotlightDrift(enabled: Bool) -> some View {
+        modifier(SpotlightDriftModifier(enabled: enabled))
     }
 }

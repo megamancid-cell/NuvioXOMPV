@@ -104,6 +104,10 @@ final class PlayerController: ObservableObject {
     private var didApplyInitialPlay: Bool = false
     private var resolveTask: Task<Void, Never>?
     private var imageGenerator: AVAssetImageGenerator?
+    private var ffmpegPreviewGenerator: FFmpegSeekPreviewGenerator?
+    private var preferFFmpegPreview: Bool = false
+    private var scrubGeneration: UInt64 = 0
+    private let ffmpegPreviewQueue = DispatchQueue(label: "com.nuvio.xo.ffmpegSeekPreview", qos: .userInitiated)
     private let scrubThumbnailCache = NSCache<NSNumber, UIImage>()
     private var videoOutput: AVPlayerItemVideoOutput?
     private var isHDRStream: Bool = false
@@ -212,15 +216,24 @@ final class PlayerController: ObservableObject {
             AVURLAssetAllowsCellularAccessKey: true,
             AVURLAssetAllowsConstrainedNetworkAccessKey: true,
             AVURLAssetAllowsExpensiveNetworkAccessKey: true,
-            AVURLAssetPreferPreciseDurationAndTimingKey: false
+            AVURLAssetPreferPreciseDurationAndTimingKey: true
         ]
         let asset = AVURLAsset(url: url, options: assetOptions)
         let gen = AVAssetImageGenerator(asset: asset)
         gen.appliesPreferredTrackTransform = true
-        gen.maximumSize = CGSize(width: 240, height: 136)
-        gen.requestedTimeToleranceBefore = CMTime(seconds: 4, preferredTimescale: 600)
-        gen.requestedTimeToleranceAfter = CMTime(seconds: 4, preferredTimescale: 600)
+        gen.maximumSize = CGSize(width: 360, height: 204)
+        gen.requestedTimeToleranceBefore = CMTime(seconds: 0.5, preferredTimescale: 600)
+        gen.requestedTimeToleranceAfter = CMTime(seconds: 0.5, preferredTimescale: 600)
         self.imageGenerator = gen
+        if let oldFFmpeg = self.ffmpegPreviewGenerator {
+            oldFFmpeg.cancel()
+            oldFFmpeg.close()
+        }
+        self.ffmpegPreviewGenerator = FFmpegSeekPreviewGenerator(url: url.absoluteString, headers: reqHeaders)
+        let ext = url.pathExtension.lowercased()
+        let lowerURL = url.absoluteString.lowercased()
+        self.preferFFmpegPreview = ["mkv", "avi", "wmv", "flv", "ts", "webm", "m2ts"].contains(ext)
+            || lowerURL.contains(".mkv") || lowerURL.contains(".avi") || lowerURL.contains(".webm")
 
         if url.pathExtension.lowercased() == "m3u8" || url.absoluteString.lowercased().contains(".m3u8") {
             if hlsSourceURL == nil {
@@ -322,15 +335,21 @@ final class PlayerController: ObservableObject {
             AVURLAssetAllowsCellularAccessKey: true,
             AVURLAssetAllowsConstrainedNetworkAccessKey: true,
             AVURLAssetAllowsExpensiveNetworkAccessKey: true,
-            AVURLAssetPreferPreciseDurationAndTimingKey: false
+            AVURLAssetPreferPreciseDurationAndTimingKey: true
         ]
         let asset = AVURLAsset(url: url, options: assetOptions)
         let gen = AVAssetImageGenerator(asset: asset)
         gen.appliesPreferredTrackTransform = true
-        gen.maximumSize = CGSize(width: 240, height: 136)
-        gen.requestedTimeToleranceBefore = CMTime(seconds: 4, preferredTimescale: 600)
-        gen.requestedTimeToleranceAfter = CMTime(seconds: 4, preferredTimescale: 600)
+        gen.maximumSize = CGSize(width: 360, height: 204)
+        gen.requestedTimeToleranceBefore = CMTime(seconds: 0.5, preferredTimescale: 600)
+        gen.requestedTimeToleranceAfter = CMTime(seconds: 0.5, preferredTimescale: 600)
         self.imageGenerator = gen
+        if let oldFFmpeg = self.ffmpegPreviewGenerator {
+            oldFFmpeg.cancel()
+            oldFFmpeg.close()
+        }
+        self.ffmpegPreviewGenerator = nil
+        self.preferFFmpegPreview = false
         self.isHDRStream = false
         self.adaptiveGlassTint = nil
         self.lastGlassSampleTime = .distantPast
@@ -563,13 +582,41 @@ final class PlayerController: ObservableObject {
         updateNowPlayingInfo()
     }
 
+    func pause() {
+        if isPlaying {
+            togglePlayPause()
+        }
+    }
+
     func togglePlayPause() {
         if let mpv = mpvController {
+            let useCrossfade = UserDefaults.standard.object(forKey: "xo.audioCrossfadeEnabled") as? Bool ?? true
             if isPlaying {
-                mpv.pausePlayback()
+                if useCrossfade {
+                    let targetVol = self.volumeMultiplier
+                    mpv.setVolume(targetVol * 0.25)
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.06) {
+                        mpv.pausePlayback()
+                        mpv.setVolume(targetVol)
+                    }
+                } else {
+                    mpv.pausePlayback()
+                }
                 isPlaying = false
             } else {
-                mpv.playPlayback()
+                if useCrossfade {
+                    let targetVol = self.volumeMultiplier
+                    mpv.setVolume(targetVol * 0.2)
+                    mpv.playPlayback()
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
+                        mpv.setVolume(targetVol * 0.6)
+                    }
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.11) {
+                        mpv.setVolume(targetVol)
+                    }
+                } else {
+                    mpv.playPlayback()
+                }
                 if defaultSpeed != 1.0 {
                     mpv.setSpeed(defaultSpeed)
                 }
@@ -688,28 +735,57 @@ final class PlayerController: ObservableObject {
 
     func requestScrubPreview(at seconds: Double) {
         guard seconds.isFinite, seconds >= 0 else { return }
-        let bucket = NSNumber(value: Int((seconds / 5.0).rounded()))
+        let bucket = NSNumber(value: Int((seconds / 2.0).rounded()))
+        scrubGeneration &+= 1
+        let activeGen = scrubGeneration
         if let cached = scrubThumbnailCache.object(forKey: bucket) {
+            scrubTask?.cancel()
+            scrubTask = nil
             scrubPreviewImage = cached
             return
         }
-        guard let gen = imageGenerator else { return }
+        let gen = imageGenerator
+        let ffmpeg = ffmpegPreviewGenerator
+        let useFFmpegFirst = preferFFmpegPreview
+        guard gen != nil || ffmpeg != nil else { return }
+
         scrubTask?.cancel()
-        let time = CMTime(seconds: seconds, preferredTimescale: 600)
+        let requestTime = seconds
+        let time = CMTime(seconds: requestTime, preferredTimescale: 600)
+        let positionMs = Int64((requestTime * 1000.0).rounded())
+
         scrubTask = Task { [weak self] in
-            try? await Task.sleep(nanoseconds: 50_000_000)
-            guard !Task.isCancelled else { return }
-            let cgImg: CGImage? = try? await gen.image(at: time).image
-            guard !Task.isCancelled, let cgImg else { return }
-            let image = UIImage(cgImage: cgImg)
+            try? await Task.sleep(nanoseconds: 35_000_000)
+            guard !Task.isCancelled, let self else { return }
+
+            var image: UIImage?
+            if !useFFmpegFirst, let gen {
+                if let cgImg = try? await gen.image(at: time).image, !Task.isCancelled {
+                    image = UIImage(cgImage: cgImg)
+                }
+            }
+            if image == nil, let ffmpeg, !Task.isCancelled {
+                let jpegData: Data? = await withCheckedContinuation { continuation in
+                    self.ffmpegPreviewQueue.async {
+                        let data = ffmpeg.frameJpeg(positionMs: positionMs, maxWidth: 360)
+                        continuation.resume(returning: data)
+                    }
+                }
+                if let jpegData, !Task.isCancelled {
+                    image = UIImage(data: jpegData)
+                }
+            }
+            guard let image, !Task.isCancelled else { return }
             await MainActor.run {
-                self?.scrubThumbnailCache.setObject(image, forKey: bucket)
-                self?.scrubPreviewImage = image
+                self.scrubThumbnailCache.setObject(image, forKey: bucket)
+                guard !Task.isCancelled, self.scrubGeneration == activeGen else { return }
+                self.scrubPreviewImage = image
             }
         }
     }
 
     func clearScrubPreview() {
+        scrubGeneration &+= 1
         scrubTask?.cancel()
         scrubTask = nil
         scrubPreviewImage = nil
@@ -779,6 +855,12 @@ final class PlayerController: ObservableObject {
         scrubTask = nil
         imageGenerator?.cancelAllCGImageGeneration()
         imageGenerator = nil
+        if let oldFFmpeg = ffmpegPreviewGenerator {
+            oldFFmpeg.cancel()
+            oldFFmpeg.close()
+        }
+        ffmpegPreviewGenerator = nil
+        preferFFmpegPreview = false
         scrubPreviewImage = nil
         scrubThumbnailCache.removeAllObjects()
         hlsVariants = []
@@ -995,6 +1077,7 @@ final class PlayerController: ObservableObject {
             if characteristic == .legible {
                 subtitleCues = []
                 activeSubtitleCueText = nil
+                mpv.setExternalPiPSubtitleCues([], syncOffset: subtitleSyncOffset, stripSDH: stripSDH)
                 if let displayName,
                    let match = mpv.subtitleTracks.first(where: {
                        $0.title.localizedCaseInsensitiveContains(displayName)
@@ -1037,6 +1120,7 @@ final class PlayerController: ObservableObject {
         subtitleCues = []
         activeSubtitleCueText = nil
         subtitleStatusMessage = nil
+        mpvController?.setExternalPiPSubtitleCues([], syncOffset: subtitleSyncOffset, stripSDH: stripSDH)
         selectEmbeddedOption(characteristic: .legible, displayName: nil)
     }
 
@@ -1062,6 +1146,11 @@ final class PlayerController: ObservableObject {
                 ?? ""
             let parsed = Self.parseSubtitles(raw)
             self.subtitleCues = parsed
+            self.mpvController?.setExternalPiPSubtitleCues(
+                parsed.map { (start: $0.start, end: $0.end, text: $0.text) },
+                syncOffset: self.subtitleSyncOffset,
+                stripSDH: self.stripSDH
+            )
             self.updateActiveSubtitleCue(at: self.currentSeconds)
             if parsed.isEmpty {
                 self.subtitleStatusMessage = "No timed cues found in track"
@@ -1187,6 +1276,17 @@ struct PlayerView: View {
     @StateObject private var controller = PlayerController()
     @State private var showControls: Bool = true
     @State private var showInfoOverlay: Bool = false
+    @State private var showXRaySheet: Bool = false
+    @State private var xRayDetails: MetaDetails? = nil
+    @State private var isLoadingXRay: Bool = false
+    @State private var xRayTab: Int = 0
+    @State private var ambilightTopColor: Color = .clear
+    @State private var ambilightBottomColor: Color = .clear
+    @State private var ambilightLeftColor: Color = .clear
+    @State private var ambilightRightColor: Color = .clear
+    @State private var ambilightTask: Task<Void, Never>? = nil
+    @State private var sessionEpisodesWatched: Int = 0
+    @State private var showBingeBreakBanner: Bool = false
     @State private var activePanel: PlayerPopoverPanel = .none
 
     @State private var isScrubbing: Bool = false
@@ -1209,6 +1309,7 @@ struct PlayerView: View {
     @State private var tempSubtitleNotice: String?
     @State private var hasLoadedStream: Bool = false
     @State private var useWebFallback: Bool = false
+    @AppStorage("xo.playerShowRemainingTime") private var showRemainingTime: Bool = false
     private let playbackTick = Timer.publish(every: 0.25, on: .main, in: .common).autoconnect()
 
     @State private var selectedSubtitle: String = "Off"
@@ -1382,6 +1483,11 @@ struct PlayerView: View {
                             in: RoundedRectangle(cornerRadius: 6, style: .continuous)
                         )
                         .shadow(color: store.subtitleShadow ? .black.opacity(0.9) : .clear, radius: store.subtitleOutlineBlur ? 4 : 1.5, y: 1)
+                        .shadow(
+                            color: store.ambientSubtitleGlow ? (ambilightBottomColor == .clear ? store.theme.accent : ambilightBottomColor).opacity(0.55) : .clear,
+                            radius: store.ambientSubtitleGlow ? 12 : 0,
+                            y: 0
+                        )
                         .padding(.horizontal, 24)
                         .padding(.bottom, showControls ? 145 : CGFloat(store.subtitleBottomOffset) + 24)
                 }
@@ -1757,6 +1863,100 @@ struct PlayerView: View {
                 }
             }
         }
+        .onChange(of: session.episode) { oldEp, newEp in
+            guard oldEp != newEp, newEp != nil else { return }
+            sessionEpisodesWatched += 1
+            if store.bingeBreakThreshold > 0 && sessionEpisodesWatched >= store.bingeBreakThreshold {
+                withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) {
+                    showBingeBreakBanner = true
+                }
+            }
+        }
+        .onChange(of: controller.playbackRate) { _, newRate in
+            if let meta = session.meta {
+                store.savePlaybackPreference(for: meta, speed: Double(newRate))
+            }
+        }
+        .onChange(of: controller.subtitleSyncOffset) { _, newOffset in
+            if let meta = session.meta {
+                store.savePlaybackPreference(for: meta, subtitleDelayMs: Int((newOffset * 1000).rounded()))
+            }
+        }
+        .overlay(alignment: .top) {
+            if showBingeBreakBanner {
+                HStack(spacing: 12) {
+                    Image(systemName: "figure.walk")
+                        .font(.subheadline.weight(.bold))
+                        .foregroundStyle(store.theme.accent)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Quick stretch?")
+                            .font(.subheadline.weight(.bold))
+                            .foregroundStyle(.white)
+                        Text("\(sessionEpisodesWatched) episodes in a row.")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Button("Pause") {
+                        controller.pause()
+                        showBingeBreakBanner = false
+                    }
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .background(Color.white.opacity(0.14), in: Capsule())
+
+                    Button("Continue") {
+                        sessionEpisodesWatched = 0
+                        showBingeBreakBanner = false
+                    }
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.black)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .background(store.theme.accent, in: Capsule())
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 10)
+                .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(Color.white.opacity(0.18), lineWidth: 0.7))
+                .padding(.horizontal, 20)
+                .padding(.top, 56)
+                .transition(.move(edge: .top).combined(with: .opacity))
+            }
+        }
+        .overlay {
+            if store.midnightDimmerAmount > 0.01 {
+                Color.black.opacity(store.midnightDimmerAmount)
+                    .ignoresSafeArea()
+                    .allowsHitTesting(false)
+            }
+        }
+        .overlay {
+            if store.ambilightGlowEnabled {
+                ambilightEdgeGlowOverlay
+                    .ignoresSafeArea()
+                    .allowsHitTesting(false)
+            }
+        }
+        .overlay {
+            if store.theaterModeEnabled {
+                RadialGradient(
+                    colors: [.clear, .clear, .black.opacity(0.62)],
+                    center: .center,
+                    startRadius: 120,
+                    endRadius: 520
+                )
+                .ignoresSafeArea()
+                .allowsHitTesting(false)
+            }
+        }
+        .sheet(isPresented: $showXRaySheet) {
+            xRayExperienceSheet
+                .presentationDetents([.medium, .large])
+                .presentationDragIndicator(.visible)
+        }
         .onAppear {
             configureAudioSession()
             controller.stripSDH = store.subtitleStripSDH
@@ -2003,6 +2203,48 @@ struct PlayerView: View {
 
         guard let meta = session.meta else { return }
 
+        if let pref = store.playbackPreference(for: meta) {
+            if let savedSpeed = pref.speed, savedSpeed >= 0.5 && savedSpeed <= 3.0 {
+                controller.setPlaybackRate(Float(savedSpeed))
+            }
+            if let savedDelay = pref.subtitleDelayMs {
+                controller.mpvController?.setSubtitleDelayMs(savedDelay)
+            }
+        }
+
+        controller.mpvController?.applyAudioEnhancementMode(store.audioNightMode)
+        controller.mpvController?.applySecondarySubtitle(enabled: store.dualSubtitlesEnabled, language: store.secondarySubtitleLanguage)
+        if store.autoOriginalAudioByCountry {
+            if meta.isAnime {
+                controller.mpvController?.applyOriginalAudioLanguage("jpn")
+            } else {
+                Task {
+                    let details = await store.fetchDetails(for: meta)
+                    let c = (details?.country ?? "").lowercased()
+                    let lang: String? = {
+                        if c.contains("japan") { return "jpn" }
+                        if c.contains("korea") { return "kor" }
+                        if c.contains("france") { return "fra" }
+                        if c.contains("spain") || c.contains("mexico") { return "spa" }
+                        if c.contains("germany") { return "deu" }
+                        if c.contains("italy") { return "ita" }
+                        return nil
+                    }()
+                    if let lang {
+                        await MainActor.run {
+                            controller.mpvController?.applyOriginalAudioLanguage(lang)
+                        }
+                    }
+                }
+            }
+        }
+        controller.mpvController?.applyQuickSubtitleAppearance(
+            fontFamily: store.subtitleFontFamily,
+            outlineStyle: store.subtitleOutlineStyle,
+            colorHex: store.effectiveSubtitleColorHex
+        )
+        startAmbilightSamplingIfNeeded(for: meta)
+
         if store.skipIntroEnabled {
             fetchIntroDBSegments(for: meta)
         }
@@ -2054,6 +2296,629 @@ struct PlayerView: View {
         }
     }
 
+    private var isAirPodsOrHeadphonesConnected: Bool {
+        let outputs = AVAudioSession.sharedInstance().currentRoute.outputs
+        return outputs.contains { out in
+            let name = out.portName.lowercased()
+            return name.contains("airpods")
+                || name.contains("beats")
+                || out.portType == .headphones
+                || out.portType == .bluetoothA2DP
+                || out.portType == .bluetoothLE
+        }
+    }
+
+    private var previousEpisodeForRecap: MetaVideo? {
+        guard let details = xRayDetails,
+              let videos = details.videos,
+              !videos.isEmpty,
+              let s = session.season,
+              let e = session.episode else { return nil }
+        let ordered = videos.sorted {
+            let ls = $0.season ?? 0
+            let rs = $1.season ?? 0
+            if ls != rs { return ls < rs }
+            return ($0.episode ?? 0) < ($1.episode ?? 0)
+        }
+        guard let idx = ordered.firstIndex(where: { $0.season == s && $0.episode == e }), idx > 0 else {
+            return nil
+        }
+        return ordered[idx - 1]
+    }
+
+    @ViewBuilder
+    private var xRayExperienceSheet: some View {
+        NavigationStack {
+            VStack(spacing: 14) {
+                Picker("Section", selection: $xRayTab) {
+                    Text("X-Ray").tag(0)
+                    Text("Recap").tag(1)
+                    Text("Moments").tag(2)
+                    Text("Audio").tag(3)
+                }
+                .pickerStyle(.segmented)
+                .padding(.horizontal, 16)
+
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 14) {
+                        if xRayTab == 0 {
+                            xRayCastAndTriviaContent
+                        } else if xRayTab == 1 {
+                            xRayRecapContent
+                        } else if xRayTab == 2 {
+                            xRayMomentsAndChaptersContent
+                        } else {
+                            xRayAudioTheaterContent
+                        }
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.bottom, 24)
+                }
+            }
+            .background(Color(hex: 0x0C0D12).ignoresSafeArea())
+            .navigationTitle(session.meta?.name ?? "In This Title")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("Done") { showXRaySheet = false }
+                }
+            }
+        }
+        .preferredColorScheme(.dark)
+    }
+
+    @ViewBuilder
+    private var xRayCastAndTriviaContent: some View {
+        if isLoadingXRay {
+            HStack(spacing: 10) {
+                ProgressView()
+                Text("Loading cast & details…")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+            }
+            .padding(.top, 20)
+        } else if let d = xRayDetails {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(spacing: 8) {
+                    if let year = d.releaseInfo, !year.isEmpty {
+                        Text(year).font(.caption.weight(.semibold)).foregroundStyle(.white)
+                            .padding(.horizontal, 8).padding(.vertical, 4)
+                            .background(Color.white.opacity(0.10), in: Capsule())
+                    }
+                    if let rated = d.rated, !rated.isEmpty {
+                        Text(rated).font(.caption.weight(.semibold)).foregroundStyle(.white)
+                            .padding(.horizontal, 8).padding(.vertical, 4)
+                            .background(Color.white.opacity(0.10), in: Capsule())
+                    }
+                    if let runtime = d.runtime, !runtime.isEmpty {
+                        Text(runtime).font(.caption.weight(.semibold)).foregroundStyle(.white)
+                            .padding(.horizontal, 8).padding(.vertical, 4)
+                            .background(Color.white.opacity(0.10), in: Capsule())
+                    }
+                    if let rating = d.imdbRating, !rating.isEmpty {
+                        Text("★ \(rating)").font(.caption.weight(.bold)).foregroundStyle(.yellow)
+                            .padding(.horizontal, 8).padding(.vertical, 4)
+                            .background(Color.white.opacity(0.10), in: Capsule())
+                    }
+                }
+
+                if let dirs = d.director, !dirs.isEmpty {
+                    Text("Directed by \(dirs.joined(separator: ", "))")
+                        .font(.subheadline)
+                        .foregroundStyle(.white.opacity(0.88))
+                }
+                if let awards = d.awards, !awards.isEmpty {
+                    Label(awards, systemImage: "trophy.fill")
+                        .font(.caption)
+                        .foregroundStyle(.yellow.opacity(0.9))
+                }
+
+                if let credits = d.castCredits, !credits.isEmpty {
+                    Text("Cast")
+                        .font(.headline)
+                        .padding(.top, 4)
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 12) {
+                            ForEach(credits.prefix(16)) { person in
+                                VStack(spacing: 6) {
+                                    ZStack {
+                                        Circle()
+                                            .fill(Color.white.opacity(0.12))
+                                            .frame(width: 58, height: 58)
+                                        if let url = person.profileURL {
+                                            CachedAsyncImage(url: url) { img in
+                                                img.resizable().scaledToFill()
+                                            } placeholder: {
+                                                Text(person.initials)
+                                                    .font(.caption.weight(.bold))
+                                                    .foregroundStyle(.white.opacity(0.75))
+                                            }
+                                            .frame(width: 58, height: 58)
+                                            .clipShape(Circle())
+                                        } else {
+                                            Text(person.initials)
+                                                .font(.caption.weight(.bold))
+                                                .foregroundStyle(.white.opacity(0.75))
+                                        }
+                                    }
+                                    Text(person.name)
+                                        .font(.caption2.weight(.semibold))
+                                        .foregroundStyle(.white)
+                                        .lineLimit(1)
+                                    if let role = person.role, !role.isEmpty {
+                                        Text(role)
+                                            .font(.system(size: 10))
+                                            .foregroundStyle(.secondary)
+                                            .lineLimit(1)
+                                    }
+                                }
+                                .frame(width: 74)
+                            }
+                        }
+                    }
+                } else if let cast = d.cast, !cast.isEmpty {
+                    Text("Cast")
+                        .font(.headline)
+                        .padding(.top, 4)
+                    Text(cast.prefix(12).joined(separator: " · "))
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                }
+            }
+        } else {
+            Text("No extra cast or trivia details available for this title yet.")
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+        }
+    }
+
+    @ViewBuilder
+    private var xRayRecapContent: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Label("Spoiler-Free Recap", systemImage: "text.bubble.fill")
+                .font(.headline)
+                .foregroundStyle(store.theme.accent)
+
+            if let prev = previousEpisodeForRecap {
+                Text("Previously on S\(prev.season ?? 0) E\(prev.episode ?? 0): \(prev.displayTitle)")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.white)
+                Text((prev.overview?.isEmpty == false) ? (prev.overview ?? "") : "No summary available for the previous episode.")
+                    .font(.subheadline)
+                    .foregroundStyle(.white.opacity(0.85))
+                    .lineSpacing(3)
+            } else if let desc = xRayDetails?.description ?? session.meta?.description, !desc.isEmpty {
+                Text(session.meta?.type == "series" ? "Series Premise (no prior episode to spoil)" : "Story So Far")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.white)
+                Text(desc)
+                    .font(.subheadline)
+                    .foregroundStyle(.white.opacity(0.85))
+                    .lineSpacing(3)
+            } else {
+                Text("No recap available yet for this title.")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .padding(14)
+        .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+    }
+
+    private func formattedTimeShort(_ seconds: Double) -> String {
+        let total = max(0, Int(seconds.rounded()))
+        let h = total / 3600
+        let m = (total % 3600) / 60
+        let s = total % 60
+        if h > 0 { return String(format: "%d:%02d:%02d", h, m, s) }
+        return String(format: "%d:%02d", m, s)
+    }
+
+    @ViewBuilder
+    private var xRayMomentsAndChaptersContent: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            if let meta = session.meta {
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack {
+                        Label("Pin This Moment", systemImage: "bookmark.fill")
+                            .font(.headline)
+                        Spacer()
+                        Text(formattedTimeShort(controller.currentSeconds))
+                            .font(.caption.weight(.bold).monospacedDigit())
+                            .foregroundStyle(store.theme.accent)
+                    }
+
+                    HStack(spacing: 8) {
+                        ForEach(["🔥", "😂", "🤯", "⭐"], id: \.self) { emoji in
+                            Button {
+                                let label = session.episode.map { "S\(session.season ?? 0)E\($0)" } ?? "Pinned"
+                                store.addSceneBookmark(for: meta, timestampSeconds: controller.currentSeconds, emoji: emoji, label: label)
+                            } label: {
+                                Text(emoji)
+                                    .font(.title3)
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 8)
+                                    .background(Color.white.opacity(0.10), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+
+                    let bookmarks = store.sceneBookmarks(for: meta)
+                    if !bookmarks.isEmpty {
+                        Divider().overlay(Color.white.opacity(0.12))
+                        ForEach(bookmarks) { bm in
+                            HStack(spacing: 10) {
+                                Button {
+                                    controller.seek(to: bm.timestampSeconds)
+                                    showXRaySheet = false
+                                } label: {
+                                    HStack(spacing: 8) {
+                                        Text(bm.emoji)
+                                        Text(formattedTimeShort(bm.timestampSeconds))
+                                            .font(.subheadline.weight(.semibold).monospacedDigit())
+                                            .foregroundStyle(.white)
+                                        Text(bm.title)
+                                            .font(.caption)
+                                            .foregroundStyle(.secondary)
+                                        Spacer()
+                                        Image(systemName: "play.fill")
+                                            .font(.caption2)
+                                            .foregroundStyle(store.theme.accent)
+                                    }
+                                }
+                                .buttonStyle(.plain)
+
+                                Button(role: .destructive) {
+                                    store.removeSceneBookmark(id: bm.id)
+                                } label: {
+                                    Image(systemName: "trash")
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
+                                .buttonStyle(.plain)
+                            }
+                            .padding(.vertical, 4)
+                        }
+                    }
+                }
+                .padding(14)
+                .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+            }
+
+            let chapters = controller.mpvController?.currentChapterSegments() ?? []
+            VStack(alignment: .leading, spacing: 8) {
+                Label("Chapters", systemImage: "list.bullet.indent")
+                    .font(.headline)
+                if chapters.isEmpty {
+                    Text("No embedded chapter markers found in this stream.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                } else {
+                    ForEach(Array(chapters.enumerated()), id: \.offset) { idx, ch in
+                        Button {
+                            controller.seek(to: ch.start)
+                            showXRaySheet = false
+                        } label: {
+                            HStack {
+                                Text(ch.title.isEmpty ? "Chapter \(idx + 1)" : ch.title)
+                                    .font(.subheadline.weight(.medium))
+                                    .foregroundStyle(.white)
+                                    .lineLimit(1)
+                                Spacer()
+                                Text(formattedTimeShort(ch.start))
+                                    .font(.caption.monospacedDigit())
+                                    .foregroundStyle(store.theme.accent)
+                            }
+                            .padding(.vertical, 6)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+            .padding(14)
+            .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        }
+    }
+
+    @ViewBuilder
+    private var xRayAudioTheaterContent: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            VStack(alignment: .leading, spacing: 8) {
+                Text("Smart Audio Mode")
+                    .font(.headline)
+                Text("Uses mpv audio filters to boost voices or compress loud explosions at night.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+
+                HStack(spacing: 8) {
+                    ForEach(["Off", "Dialogue", "Night"], id: \.self) { mode in
+                        let selected = store.audioNightMode == mode
+                        Button {
+                            store.audioNightMode = mode
+                            controller.mpvController?.applyAudioEnhancementMode(mode)
+                        } label: {
+                            HStack(spacing: 5) {
+                                Image(systemName: mode == "Dialogue" ? "waveform.badge.magnifyingglass" : (mode == "Night" ? "moon.stars.fill" : "speaker.wave.2"))
+                                    .font(.caption)
+                                Text(mode == "Dialogue" ? "Dialogue" : (mode == "Night" ? "Night Mode" : "Off"))
+                                    .font(.caption.weight(.semibold))
+                            }
+                            .foregroundStyle(selected ? .black : .white)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 10)
+                            .background(selected ? store.theme.accent : Color.white.opacity(0.10), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+            .padding(14)
+            .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    Label("Spatial Theater Mode", systemImage: "airpodspro")
+                        .font(.headline)
+                    Spacer()
+                    Text(isAirPodsOrHeadphonesConnected ? "Headphones Ready" : "No Headphones")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(isAirPodsOrHeadphonesConnected ? .green : .secondary)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3)
+                        .background(Color.white.opacity(0.08), in: Capsule())
+                }
+                Text("Adds a subtle cinema vignette around the picture and optimizes playback for head-tracked spatial audio with AirPods.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Toggle("Enable Theater Mode", isOn: $store.theaterModeEnabled)
+                    .tint(store.theme.accent)
+            }
+            .padding(14)
+            .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+
+            VStack(alignment: .leading, spacing: 8) {
+                Label("Scene-Reactive Ambilight", systemImage: "light.recessed.3.fill")
+                    .font(.headline)
+                Text("Projects a soft, dynamic color glow onto the letterbox bars around the video.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Toggle("Enable Ambilight Glow", isOn: $store.ambilightGlowEnabled)
+                    .tint(store.theme.accent)
+                    .onChange(of: store.ambilightGlowEnabled) { _, enabled in
+                        if enabled, let meta = session.meta {
+                            startAmbilightSamplingIfNeeded(for: meta)
+                        } else {
+                            ambilightTask?.cancel()
+                            ambilightTask = nil
+                        }
+                    }
+                if store.ambilightGlowEnabled {
+                    HStack {
+                        Text("Intensity")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        Slider(value: $store.ambilightIntensity, in: 0.2...0.95, step: 0.05)
+                            .tint(store.theme.accent)
+                        Text("\(Int(store.ambilightIntensity * 100))%")
+                            .font(.caption2.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                            .frame(width: 34, alignment: .trailing)
+                    }
+                }
+            }
+            .padding(14)
+            .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+
+            VStack(alignment: .leading, spacing: 8) {
+                Label("Midnight OLED Dimmer", systemImage: "moon.fill")
+                    .font(.headline)
+                Text("Dims even below iOS's minimum brightness for pitch-black bedroom watching.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                HStack {
+                    Text("Dimmer")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Slider(value: $store.midnightDimmerAmount, in: 0.0...0.65, step: 0.05)
+                        .tint(store.theme.accent)
+                    Text("\(Int(store.midnightDimmerAmount * 100))%")
+                        .font(.caption2.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                        .frame(width: 34, alignment: .trailing)
+                }
+                Toggle("Dual Subtitles (Top + Bottom)", isOn: $store.dualSubtitlesEnabled)
+                    .tint(store.theme.accent)
+                    .onChange(of: store.dualSubtitlesEnabled) { _, enabled in
+                        controller.mpvController?.applySecondarySubtitle(enabled: enabled, language: store.secondarySubtitleLanguage)
+                    }
+            }
+            .padding(14)
+            .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+
+            VStack(alignment: .leading, spacing: 8) {
+                Label("Crossfade & Zen Mode", systemImage: "slider.horizontal.2.square.on.square")
+                    .font(.headline)
+                Toggle("Smooth Audio Crossfade on Pause", isOn: $store.audioCrossfadeEnabled)
+                    .tint(store.theme.accent)
+                Toggle("Minimal Controls (Zen Mode)", isOn: $store.zenPlayerMode)
+                    .tint(store.theme.accent)
+                Toggle("Auto-Skip Recap When Bingeing", isOn: $store.autoSkipRecapWhenBingeing)
+                    .tint(store.theme.accent)
+                Toggle("Ambient Subtitle Glow", isOn: $store.ambientSubtitleGlow)
+                    .tint(store.theme.accent)
+            }
+            .padding(14)
+            .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+
+            VStack(alignment: .leading, spacing: 8) {
+                Label("Binge Break Nudges", systemImage: "figure.walk")
+                    .font(.headline)
+                Text("Shows a gentle stretch reminder after watching several episodes back-to-back.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                HStack(spacing: 8) {
+                    ForEach([0, 2, 3, 4], id: \.self) { count in
+                        let selected = store.bingeBreakThreshold == count
+                        Button {
+                            store.bingeBreakThreshold = count
+                        } label: {
+                            Text(count == 0 ? "Off" : "\(count) eps")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(selected ? .black : .white)
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 8)
+                                .background(selected ? store.theme.accent : Color.white.opacity(0.10), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+            .padding(14)
+            .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        }
+    }
+
+    @ViewBuilder
+    private var ambilightEdgeGlowOverlay: some View {
+        let strength = store.ambilightIntensity
+        ZStack {
+            VStack(spacing: 0) {
+                LinearGradient(
+                    colors: [ambilightTopColor.opacity(strength * 0.82), .clear],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
+                .frame(height: 110)
+                Spacer()
+                LinearGradient(
+                    colors: [.clear, ambilightBottomColor.opacity(strength * 0.82)],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
+                .frame(height: 110)
+            }
+            HStack(spacing: 0) {
+                LinearGradient(
+                    colors: [ambilightLeftColor.opacity(strength * 0.65), .clear],
+                    startPoint: .leading,
+                    endPoint: .trailing
+                )
+                .frame(width: 84)
+                Spacer()
+                LinearGradient(
+                    colors: [.clear, ambilightRightColor.opacity(strength * 0.65)],
+                    startPoint: .trailing,
+                    endPoint: .leading
+                )
+                .frame(width: 84)
+            }
+        }
+        .blur(radius: 24)
+        .blendMode(.screen)
+        .animation(.easeInOut(duration: 1.15), value: ambilightTopColor)
+        .animation(.easeInOut(duration: 1.15), value: ambilightBottomColor)
+        .animation(.easeInOut(duration: 1.15), value: ambilightLeftColor)
+        .animation(.easeInOut(duration: 1.15), value: ambilightRightColor)
+    }
+
+    private func startAmbilightSamplingIfNeeded(for meta: MetaPreview) {
+        guard store.ambilightGlowEnabled else { return }
+        ambilightTask?.cancel()
+        let fallbackAccent = store.theme.accent
+        ambilightTask = Task {
+            // Seed immediately from artwork/backdrop URL if available
+            if let raw = meta.background ?? meta.poster,
+               let url = URL(string: raw),
+               let (data, _) = try? await URLSession.shared.data(from: url),
+               let img = UIImage(data: data),
+               let edges = Self.extractEdgeColors(from: img) {
+                await MainActor.run {
+                    ambilightTopColor = edges.top
+                    ambilightBottomColor = edges.bottom
+                    ambilightLeftColor = edges.left
+                    ambilightRightColor = edges.right
+                }
+            } else {
+                await MainActor.run {
+                    ambilightTopColor = fallbackAccent.opacity(0.6)
+                    ambilightBottomColor = fallbackAccent.opacity(0.45)
+                    ambilightLeftColor = fallbackAccent.opacity(0.5)
+                    ambilightRightColor = fallbackAccent.opacity(0.5)
+                }
+            }
+
+            // Gently breathe/shift hues on a lightweight 3s cadence while playing
+            var phase = 0
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 3_000_000_000)
+                guard !Task.isCancelled else { break }
+                let playing = await MainActor.run { controller.isPlaying && store.ambilightGlowEnabled }
+                guard playing else { continue }
+                phase = (phase + 1) % 4
+                await MainActor.run {
+                    switch phase {
+                    case 1:
+                        let t = ambilightTopColor
+                        ambilightTopColor = ambilightLeftColor
+                        ambilightLeftColor = ambilightBottomColor
+                        ambilightBottomColor = ambilightRightColor
+                        ambilightRightColor = t
+                    case 2:
+                        let t = ambilightTopColor
+                        ambilightTopColor = ambilightRightColor
+                        ambilightRightColor = ambilightBottomColor
+                        ambilightBottomColor = ambilightLeftColor
+                        ambilightLeftColor = t
+                    default:
+                        break
+                    }
+                }
+            }
+        }
+    }
+
+    private static func extractEdgeColors(from image: UIImage) -> (top: Color, bottom: Color, left: Color, right: Color)? {
+        guard let cg = image.cgImage else { return nil }
+        let w = 16
+        let h = 16
+        let bytesPerPixel = 4
+        let bytesPerRow = bytesPerPixel * w
+        var buffer = [UInt8](repeating: 0, count: h * bytesPerRow)
+        guard let ctx = CGContext(
+            data: &buffer,
+            width: w,
+            height: h,
+            bitsPerComponent: 8,
+            bytesPerRow: bytesPerRow,
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else { return nil }
+        ctx.draw(cg, in: CGRect(x: 0, y: 0, width: w, height: h))
+
+        func avgColor(xs: Range<Int>, ys: Range<Int>) -> Color {
+            var r: Double = 0, g: Double = 0, b: Double = 0, c: Double = 0
+            for y in ys {
+                for x in xs {
+                    let i = (y * w + x) * 4
+                    r += Double(buffer[i]) / 255.0
+                    g += Double(buffer[i + 1]) / 255.0
+                    b += Double(buffer[i + 2]) / 255.0
+                    c += 1
+                }
+            }
+            guard c > 0 else { return .clear }
+            return Color(red: r / c, green: g / c, blue: b / c)
+        }
+
+        return (
+            top: avgColor(xs: 0..<w, ys: 0..<3),
+            bottom: avgColor(xs: 0..<w, ys: (h - 3)..<h),
+            left: avgColor(xs: 0..<3, ys: 0..<h),
+            right: avgColor(xs: (w - 3)..<w, ys: 0..<h)
+        )
+    }
+
     private func fetchIntroDBSegments(for meta: MetaPreview) {
         let season = session.season
         let episode = session.episode
@@ -2091,55 +2956,140 @@ struct PlayerView: View {
                 req.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
             }
 
-            guard let (data, resp) = try? await URLSession.shared.data(for: req),
-                  let http = resp as? HTTPURLResponse,
-                  (200..<300).contains(http.statusCode),
-                  let decoded = try? JSONDecoder().decode(IntroDBResponse.self, from: data) else {
-                return
-            }
-
             var loaded: [PlayerSkipSegment] = []
-            if let intro = decoded.intro,
-               let start = intro.resolvedStartSeconds,
-               let end = intro.resolvedEndSeconds,
-               end > start {
-                loaded.append(PlayerSkipSegment(id: "intro", label: "Intro", startSeconds: start, endSeconds: end, autoSkip: false))
-            }
-            if let recap = decoded.recap,
-               let start = recap.resolvedStartSeconds,
-               let end = recap.resolvedEndSeconds,
-               end > start {
-                loaded.append(PlayerSkipSegment(id: "recap", label: "Recap", startSeconds: start, endSeconds: end, autoSkip: false))
-            }
-            if let outro = decoded.outro,
-               let start = outro.resolvedStartSeconds,
-               let end = outro.resolvedEndSeconds,
-               end > start {
-                loaded.append(PlayerSkipSegment(
-                    id: "outro",
-                    label: "Credits",
-                    startSeconds: start,
-                    endSeconds: end,
-                    autoSkip: meta.type == "movie" && autoMovieCredits
-                ))
-            }
-            if let post = decoded.postCredits,
-               let start = post.resolvedStartSeconds,
-               let end = post.resolvedEndSeconds,
-               end > start {
-                loaded.append(PlayerSkipSegment(
-                    id: "post_credits",
-                    label: "Post-Credits",
-                    startSeconds: start,
-                    endSeconds: end,
-                    autoSkip: autoPostCredits
-                ))
+
+            if let (data, resp) = try? await URLSession.shared.data(for: req),
+               let http = resp as? HTTPURLResponse,
+               (200..<300).contains(http.statusCode),
+               let decoded = try? JSONDecoder().decode(IntroDBResponse.self, from: data) {
+                if let intro = decoded.intro,
+                   let start = intro.resolvedStartSeconds,
+                   let end = intro.resolvedEndSeconds,
+                   end > start {
+                    loaded.append(PlayerSkipSegment(id: "intro", label: "Intro", startSeconds: start, endSeconds: end, autoSkip: false))
+                }
+                if let recap = decoded.recap,
+                   let start = recap.resolvedStartSeconds,
+                   let end = recap.resolvedEndSeconds,
+                   end > start {
+                    loaded.append(PlayerSkipSegment(id: "recap", label: "Recap", startSeconds: start, endSeconds: end, autoSkip: store.autoSkipRecapWhenBingeing && sessionEpisodesWatched > 0))
+                }
+                if let outro = decoded.outro,
+                   let start = outro.resolvedStartSeconds,
+                   let end = outro.resolvedEndSeconds,
+                   end > start {
+                    loaded.append(PlayerSkipSegment(
+                        id: "outro",
+                        label: "Credits",
+                        startSeconds: start,
+                        endSeconds: end,
+                        autoSkip: meta.type == "movie" && autoMovieCredits
+                    ))
+                }
+                if let post = decoded.postCredits,
+                   let start = post.resolvedStartSeconds,
+                   let end = post.resolvedEndSeconds,
+                   end > start {
+                    loaded.append(PlayerSkipSegment(
+                        id: "post_credits",
+                        label: "Post-Credits",
+                        startSeconds: start,
+                        endSeconds: end,
+                        autoSkip: autoPostCredits
+                    ))
+                }
             }
 
-            await MainActor.run {
-                skipSegments = loaded
+            if loaded.isEmpty && meta.isAnime, let ep = episode {
+                loaded = await fetchAniSkipSegments(title: meta.name, episode: ep, autoPostCredits: autoPostCredits)
+            }
+
+            if loaded.isEmpty {
+                let chapters = await MainActor.run { controller.mpvController?.currentChapterSegments() ?? [] }
+                loaded = parseChapterSkipSegments(chapters, isMovie: meta.type == "movie", autoMovieCredits: autoMovieCredits, autoPostCredits: autoPostCredits)
+            }
+
+            if !loaded.isEmpty {
+                await MainActor.run {
+                    skipSegments = loaded
+                }
             }
         }
+    }
+
+    private func fetchAniSkipSegments(title: String, episode: Int, autoPostCredits: Bool) async -> [PlayerSkipSegment] {
+        guard let encodedTitle = title.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed),
+              let jikanURL = URL(string: "https://api.jikan.moe/v4/anime?q=\(encodedTitle)&limit=1") else {
+            return []
+        }
+        var jikanReq = URLRequest(url: jikanURL)
+        jikanReq.timeoutInterval = 8
+        guard let (jData, jResp) = try? await URLSession.shared.data(for: jikanReq),
+              let jHttp = jResp as? HTTPURLResponse,
+              (200..<300).contains(jHttp.statusCode),
+              let jJson = try? JSONSerialization.jsonObject(with: jData) as? [String: Any],
+              let list = jJson["data"] as? [[String: Any]],
+              let malId = list.first?["mal_id"] as? Int else {
+            return []
+        }
+
+        let duration = Int(await MainActor.run { controller.durationSeconds })
+        let epLen = duration > 0 ? duration : 1440
+        guard let skipURL = URL(string: "https://api.aniskip.com/v2/skip-times/\(malId)/\(episode)?types[]=op&types[]=ed&types[]=recap&episodeLength=\(epLen)") else {
+            return []
+        }
+        var skipReq = URLRequest(url: skipURL)
+        skipReq.timeoutInterval = 8
+        guard let (sData, sResp) = try? await URLSession.shared.data(for: skipReq),
+              let sHttp = sResp as? HTTPURLResponse,
+              (200..<300).contains(sHttp.statusCode),
+              let sJson = try? JSONSerialization.jsonObject(with: sData) as? [String: Any],
+              let results = sJson["results"] as? [[String: Any]] else {
+            return []
+        }
+
+        var segments: [PlayerSkipSegment] = []
+        for entry in results {
+            guard let skipType = entry["skipType"] as? String,
+                  let interval = entry["interval"] as? [String: Any],
+                  let start = (interval["startTime"] as? NSNumber)?.doubleValue,
+                  let end = (interval["endTime"] as? NSNumber)?.doubleValue,
+                  end > start else { continue }
+            switch skipType {
+            case "op":
+                segments.append(PlayerSkipSegment(id: "intro", label: "Opening", startSeconds: start, endSeconds: end, autoSkip: false))
+            case "recap":
+                segments.append(PlayerSkipSegment(id: "recap", label: "Recap", startSeconds: start, endSeconds: end, autoSkip: store.autoSkipRecapWhenBingeing && sessionEpisodesWatched > 0))
+            case "ed":
+                segments.append(PlayerSkipSegment(id: "outro", label: "Ending", startSeconds: start, endSeconds: end, autoSkip: autoPostCredits))
+            default:
+                break
+            }
+        }
+        return segments
+    }
+
+    private func parseChapterSkipSegments(
+        _ chapters: [(title: String, start: Double, end: Double)],
+        isMovie: Bool,
+        autoMovieCredits: Bool,
+        autoPostCredits: Bool
+    ) -> [PlayerSkipSegment] {
+        var segments: [PlayerSkipSegment] = []
+        for ch in chapters {
+            let low = ch.title.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            guard !low.isEmpty else { continue }
+            if low.contains("recap") || low.contains("previously on") {
+                segments.append(PlayerSkipSegment(id: "recap", label: "Recap", startSeconds: ch.start, endSeconds: ch.end, autoSkip: store.autoSkipRecapWhenBingeing && sessionEpisodesWatched > 0))
+            } else if low.contains("post-credit") || low.contains("post credit") || low.contains("after credit") {
+                segments.append(PlayerSkipSegment(id: "post_credits", label: "Post-Credits", startSeconds: ch.start, endSeconds: ch.end, autoSkip: autoPostCredits))
+            } else if low == "op" || low.hasPrefix("op ") || low.contains("opening") || low.contains("intro") || low.contains("title sequence") {
+                segments.append(PlayerSkipSegment(id: "intro", label: "Intro", startSeconds: ch.start, endSeconds: ch.end, autoSkip: false))
+            } else if low == "ed" || low.hasPrefix("ed ") || low.contains("ending") || low.contains("outro") || low.contains("credits") {
+                segments.append(PlayerSkipSegment(id: "outro", label: "Credits", startSeconds: ch.start, endSeconds: ch.end, autoSkip: isMovie && autoMovieCredits))
+            }
+        }
+        return segments
     }
 
     private func preloadNextEpisodeIfNeeded() {
@@ -2325,6 +3275,7 @@ struct PlayerView: View {
                 .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
             }
 
+            let countdownRatio = min(max(controller.currentSeconds / max(controller.durationSeconds, 1), 0), 1)
             VStack(alignment: .leading, spacing: 3) {
                 Text("NEXT EPISODE • \(resolvedNextSubtitle ?? "")")
                     .font(.caption2.weight(.heavy))
@@ -2337,13 +3288,25 @@ struct PlayerView: View {
 
                 HStack(spacing: 8) {
                     Button {
+                        XOHaptics.light()
                         playNextEpisode()
                     } label: {
-                        HStack(spacing: 5) {
-                            if isLoadingNextEpisode {
-                                ProgressView().controlSize(.mini).tint(.black)
-                            } else {
-                                Image(systemName: "play.fill")
+                        HStack(spacing: 6) {
+                            ZStack {
+                                if isLoadingNextEpisode {
+                                    ProgressView().controlSize(.mini).tint(.black)
+                                } else {
+                                    Circle()
+                                        .stroke(Color.black.opacity(0.18), lineWidth: 2)
+                                        .frame(width: 18, height: 18)
+                                    Circle()
+                                        .trim(from: 0, to: countdownRatio)
+                                        .stroke(store.theme.accent, style: StrokeStyle(lineWidth: 2, lineCap: .round))
+                                        .rotationEffect(.degrees(-90))
+                                        .frame(width: 18, height: 18)
+                                    Image(systemName: "play.fill")
+                                        .font(.system(size: 7, weight: .bold))
+                                }
                             }
                             Text(isLoadingNextEpisode ? "Loading…" : "Play Next")
                         }
@@ -2356,6 +3319,7 @@ struct PlayerView: View {
                     .disabled(isLoadingNextEpisode)
 
                     Button("Dismiss") {
+                        XOHaptics.soft()
                         withAnimation(.easeOut(duration: 0.2)) {
                             upNextDismissed = true
                         }
@@ -2368,6 +3332,21 @@ struct PlayerView: View {
         }
         .padding(12)
         .xoLiquidGlass(enabled: store.playerGlassControls, style: store.glassStyle, cornerRadius: 18, tint: store.adaptivePlayerGlass ? controller.adaptiveGlassTint : nil)
+        .overlay(
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .strokeBorder(store.theme.accent.opacity(0.32), lineWidth: 1)
+        )
+        .gesture(
+            DragGesture(minimumDistance: 16)
+                .onEnded { value in
+                    if value.translation.height > 36 || value.translation.width > 64 {
+                        XOHaptics.soft()
+                        withAnimation(.easeOut(duration: 0.22)) {
+                            upNextDismissed = true
+                        }
+                    }
+                }
+        )
     }
 
     private func playRecommendedMovie(_ rec: MetaPreview) {
@@ -2597,8 +3576,29 @@ struct PlayerView: View {
                         .frame(width: 38, height: 38)
                 }
 
-                AirPlayButton()
-                    .frame(width: 38, height: 38)
+                Button {
+                    if xRayDetails == nil, let meta = session.meta {
+                        isLoadingXRay = true
+                        Task {
+                            let d = await store.fetchDetails(for: meta)
+                            await MainActor.run {
+                                xRayDetails = d
+                                isLoadingXRay = false
+                            }
+                        }
+                    }
+                    showXRaySheet = true
+                } label: {
+                    Image(systemName: store.audioNightMode != "Off" || store.theaterModeEnabled ? "sparkles.tv.fill" : "sparkles.tv")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(store.audioNightMode != "Off" || store.theaterModeEnabled ? store.theme.accent : .white)
+                        .frame(width: 38, height: 38)
+                }
+
+                if !store.zenPlayerMode {
+                    AirPlayButton()
+                        .frame(width: 38, height: 38)
+                }
 
                 Button {
                     withAnimation(.easeInOut(duration: 0.2)) {
@@ -2644,41 +3644,48 @@ struct PlayerView: View {
         HStack(spacing: 10) {
             Spacer(minLength: 0)
 
-            ScrollViewReader { proxy in
-                HStack(spacing: 2) {
-                    Button {
-                        withAnimation(.easeInOut(duration: 0.2)) {
-                            proxy.scrollTo("topBarStart", anchor: .leading)
-                        }
-                    } label: {
-                        Image(systemName: "chevron.left")
-                            .font(.system(size: 11, weight: .bold))
-                            .foregroundStyle(.white.opacity(0.65))
-                            .frame(width: 18, height: 38)
-                    }
-                    .buttonStyle(.plain)
+            ViewThatFits(in: .horizontal) {
+                topBarIcons
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
+                    .xoLiquidGlass(enabled: store.playerGlassControls, style: store.glassStyle, cornerRadius: 99, tint: store.adaptivePlayerGlass ? controller.adaptiveGlassTint : nil)
 
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        topBarIcons
-                    }
-
-                    Button {
-                        withAnimation(.easeInOut(duration: 0.2)) {
-                            proxy.scrollTo("topBarEnd", anchor: .trailing)
+                ScrollViewReader { proxy in
+                    HStack(spacing: 2) {
+                        Button {
+                            withAnimation(.easeInOut(duration: 0.2)) {
+                                proxy.scrollTo("topBarStart", anchor: .leading)
+                            }
+                        } label: {
+                            Image(systemName: "chevron.left")
+                                .font(.system(size: 11, weight: .bold))
+                                .foregroundStyle(.white.opacity(0.65))
+                                .frame(width: 18, height: 38)
                         }
-                    } label: {
-                        Image(systemName: "chevron.right")
-                            .font(.system(size: 11, weight: .bold))
-                            .foregroundStyle(.white.opacity(0.65))
-                            .frame(width: 18, height: 38)
+                        .buttonStyle(.plain)
+
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            topBarIcons
+                        }
+
+                        Button {
+                            withAnimation(.easeInOut(duration: 0.2)) {
+                                proxy.scrollTo("topBarEnd", anchor: .trailing)
+                            }
+                        } label: {
+                            Image(systemName: "chevron.right")
+                                .font(.system(size: 11, weight: .bold))
+                                .foregroundStyle(.white.opacity(0.65))
+                                .frame(width: 18, height: 38)
+                        }
+                        .buttonStyle(.plain)
                     }
-                    .buttonStyle(.plain)
                 }
+                .padding(.horizontal, 6)
+                .padding(.vertical, 4)
+                .xoLiquidGlass(enabled: store.playerGlassControls, style: store.glassStyle, cornerRadius: 99, tint: store.adaptivePlayerGlass ? controller.adaptiveGlassTint : nil)
+                .fixedSize(horizontal: false, vertical: true)
             }
-            .padding(.horizontal, 6)
-            .padding(.vertical, 4)
-            .xoLiquidGlass(enabled: store.playerGlassControls, style: store.glassStyle, cornerRadius: 99, tint: store.adaptivePlayerGlass ? controller.adaptiveGlassTint : nil)
-            .fixedSize(horizontal: false, vertical: true)
 
             Button {
                 saveProgress()
@@ -2958,52 +3965,75 @@ struct PlayerView: View {
             .frame(height: 22)
 
             HStack(spacing: 10) {
-                ScrollViewReader { proxy in
-                    HStack(spacing: 2) {
-                        Button {
-                            withAnimation(.easeInOut(duration: 0.2)) {
-                                proxy.scrollTo("bottomBarStart", anchor: .leading)
-                            }
-                        } label: {
-                            Image(systemName: "chevron.left")
-                                .font(.system(size: 11, weight: .bold))
-                                .foregroundStyle(.white.opacity(0.65))
-                                .frame(width: 18, height: 38)
-                        }
-                        .buttonStyle(.plain)
+                ViewThatFits(in: .horizontal) {
+                    bottomBarIcons
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .xoLiquidGlass(enabled: store.playerGlassControls, style: store.glassStyle, cornerRadius: 99, tint: store.adaptivePlayerGlass ? controller.adaptiveGlassTint : nil)
 
-                        ScrollView(.horizontal, showsIndicators: false) {
-                            bottomBarIcons
-                        }
-
-                        Button {
-                            withAnimation(.spring(response: 0.26, dampingFraction: 0.85)) {
-                                proxy.scrollTo("bottomBarEnd", anchor: .trailing)
-                                activePanel = activePanel == .audio ? .none : .audio
+                    ScrollViewReader { proxy in
+                        HStack(spacing: 2) {
+                            Button {
+                                withAnimation(.easeInOut(duration: 0.2)) {
+                                    proxy.scrollTo("bottomBarStart", anchor: .leading)
+                                }
+                            } label: {
+                                Image(systemName: "chevron.left")
+                                    .font(.system(size: 11, weight: .bold))
+                                    .foregroundStyle(.white.opacity(0.65))
+                                    .frame(width: 18, height: 38)
                             }
-                        } label: {
-                            Image(systemName: "chevron.right")
-                                .font(.system(size: 14, weight: .bold))
-                                .foregroundStyle(activePanel == .audio ? store.theme.accent : .white.opacity(0.85))
-                                .frame(width: 24, height: 38)
+                            .buttonStyle(.plain)
+
+                            ScrollView(.horizontal, showsIndicators: false) {
+                                bottomBarIcons
+                            }
+
+                            Button {
+                                withAnimation(.spring(response: 0.26, dampingFraction: 0.85)) {
+                                    proxy.scrollTo("bottomBarEnd", anchor: .trailing)
+                                    activePanel = activePanel == .audio ? .none : .audio
+                                }
+                            } label: {
+                                Image(systemName: "chevron.right")
+                                    .font(.system(size: 14, weight: .bold))
+                                    .foregroundStyle(activePanel == .audio ? store.theme.accent : .white.opacity(0.85))
+                                    .frame(width: 24, height: 38)
+                            }
+                            .buttonStyle(.plain)
                         }
-                        .buttonStyle(.plain)
                     }
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 4)
+                    .xoLiquidGlass(enabled: store.playerGlassControls, style: store.glassStyle, cornerRadius: 99, tint: store.adaptivePlayerGlass ? controller.adaptiveGlassTint : nil)
+                    .fixedSize(horizontal: false, vertical: true)
                 }
-                .padding(.horizontal, 6)
-                .padding(.vertical, 4)
-                .xoLiquidGlass(enabled: store.playerGlassControls, style: store.glassStyle, cornerRadius: 99, tint: store.adaptivePlayerGlass ? controller.adaptiveGlassTint : nil)
-                .fixedSize(horizontal: false, vertical: true)
 
                 Spacer(minLength: 10)
 
-                Text("\(formatTime(isScrubbing ? scrubSeconds : controller.currentSeconds)) / \(formatTime(controller.durationSeconds))")
-                    .font(.caption.weight(.semibold).monospacedDigit())
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 10)
-                    .xoLiquidGlass(enabled: store.playerGlassControls, style: store.glassStyle, cornerRadius: 99, tint: store.adaptivePlayerGlass ? controller.adaptiveGlassTint : nil)
-                    .fixedSize()
+                Button {
+                    XOHaptics.selection()
+                    withAnimation(.easeInOut(duration: 0.16)) {
+                        showRemainingTime.toggle()
+                    }
+                } label: {
+                    let elapsed = isScrubbing ? scrubSeconds : controller.currentSeconds
+                    let duration = controller.durationSeconds
+                    let secondaryText = (showRemainingTime && duration > 0)
+                        ? "-\(formatTime(max(duration - elapsed, 0)))"
+                        : formatTime(duration)
+                    Text("\(formatTime(elapsed)) / \(secondaryText)")
+                        .font(.caption.weight(.semibold).monospacedDigit())
+                        .foregroundStyle(.white)
+                        .contentTransition(.numericText())
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 10)
+                        .xoLiquidGlass(enabled: store.playerGlassControls, style: store.glassStyle, cornerRadius: 99, tint: store.adaptivePlayerGlass ? controller.adaptiveGlassTint : nil)
+                        .fixedSize()
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(showRemainingTime ? "Elapsed and remaining time" : "Elapsed and total time")
+                .accessibilityHint("Tap to toggle between remaining and total time")
             }
         }
         .padding(.horizontal, 18)

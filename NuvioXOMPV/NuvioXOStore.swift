@@ -226,6 +226,40 @@ final class NuvioXOStore: ObservableObject {
             }
         }
     }
+    // MARK: - Per-Title Playback Memory & Audio / Theater Modes
+    @AppStorage("xo.titlePlaybackPrefsData") var titlePlaybackPrefsData: String = "{}"
+    @AppStorage("xo.audioNightMode") var audioNightMode: String = "Off"
+    @AppStorage("xo.theaterModeEnabled") var theaterModeEnabled: Bool = false
+    @AppStorage("xo.ambilightGlowEnabled") var ambilightGlowEnabled: Bool = false
+    @AppStorage("xo.ambilightIntensity") var ambilightIntensity: Double = 0.55
+    @AppStorage("xo.adaptiveSubtitleContrast") var adaptiveSubtitleContrast: Bool = false
+    @AppStorage("xo.sceneBookmarksData") var sceneBookmarksData: String = "[]"
+    @AppStorage("xo.bingeBreakThreshold") var bingeBreakThreshold: Int = 0
+    @AppStorage("xo.autoOriginalAudioByCountry") var autoOriginalAudioByCountry: Bool = false
+    @AppStorage("xo.dualSubtitlesEnabled") var dualSubtitlesEnabled: Bool = false
+    @AppStorage("xo.secondarySubtitleLanguage") var secondarySubtitleLanguage: String = "eng"
+    @AppStorage("xo.introSplashTheme") var introSplashTheme: String = "Obsidian Glass"
+    @AppStorage("xo.midnightDimmerAmount") var midnightDimmerAmount: Double = 0.0
+    @AppStorage("xo.audioCrossfadeEnabled") var audioCrossfadeEnabled: Bool = true
+    @AppStorage("xo.zenPlayerMode") var zenPlayerMode: Bool = false
+    @AppStorage("xo.seasonsDisplayPosters") var seasonsDisplayPosters: Bool = false
+    @AppStorage("xo.pinLogoOnDetailScroll") var pinLogoOnDetailScroll: Bool = true
+    @AppStorage("xo.spotlightKenBurnsEnabled") var spotlightKenBurnsEnabled: Bool = true
+    @AppStorage("xo.autoSkipRecapWhenBingeing") var autoSkipRecapWhenBingeing: Bool = true
+    @AppStorage("xo.moodRingThemeSync") var moodRingThemeSync: Bool = false
+    @AppStorage("xo.ambientSubtitleGlow") var ambientSubtitleGlow: Bool = false
+
+    // MARK: - Smart Home
+    @AppStorage("xo.smartHomeEnabled") var smartHomeEnabled: Bool = true
+    @AppStorage("xo.smartHomePersonalizeEnabled") var smartHomePersonalizeEnabled: Bool = true
+    @AppStorage("xo.smartHomeUseHistory") var smartHomeUseHistory: Bool = true
+    @AppStorage("xo.smartHomeUseRatingsFavorites") var smartHomeUseRatingsFavorites: Bool = true
+    @AppStorage("xo.smartHomeSeasonalEnabled") var smartHomeSeasonalEnabled: Bool = true
+    @AppStorage("xo.smartHomeShowUpcoming") var smartHomeShowUpcoming: Bool = true
+    @AppStorage("xo.hiddenHomeRowIDsData") var hiddenHomeRowIDsData: String = "[]"
+    @AppStorage("xo.hiddenHomeTitleKeysData") var hiddenHomeTitleKeysData: String = "[]"
+    @AppStorage("xo.titleFeedbackData") var titleFeedbackData: String = "{}"
+
     @AppStorage("xo.skipIntroEnabled") var skipIntroEnabled: Bool = true
     @AppStorage("xo.autoSkipMovieCredits") var autoSkipMovieCredits: Bool = false
     @AppStorage("xo.autoSkipPostCredits") var autoSkipPostCredits: Bool = false
@@ -1445,6 +1479,320 @@ final class NuvioXOStore: ObservableObject {
     func cachedDetails(for preview: MetaPreview) -> MetaDetails? {
         let normalizedType = preview.type.lowercased() == "tv" ? "series" : preview.type
         return detailsCache["\(normalizedType):\(preview.id)"]
+    }
+
+    // MARK: - Per-Title Playback Memory & Watch Stats
+
+    struct TitlePlaybackPreference: Codable, Equatable {
+        var speed: Double?
+        var subtitleDelayMs: Int?
+        var preferredSubtitleLanguage: String?
+    }
+
+    struct WatchStatsSummary {
+        let totalWatched: Int
+        let moviesWatched: Int
+        let seriesWatched: Int
+        let estimatedHours: Int
+        let savedCount: Int
+        let topGenres: [String]
+    }
+
+    private var titlePlaybackPrefsMap: [String: TitlePlaybackPreference] {
+        guard let data = titlePlaybackPrefsData.data(using: .utf8),
+              let map = try? JSONDecoder().decode([String: TitlePlaybackPreference].self, from: data) else { return [:] }
+        return map
+    }
+
+    private func playbackPrefKey(for meta: MetaPreview) -> String {
+        let baseId = meta.id.split(separator: ":").first.map(String.init) ?? meta.id
+        return "\(meta.type):\(baseId)"
+    }
+
+    func playbackPreference(for meta: MetaPreview) -> TitlePlaybackPreference? {
+        titlePlaybackPrefsMap[playbackPrefKey(for: meta)]
+    }
+
+    func savePlaybackPreference(
+        for meta: MetaPreview,
+        speed: Double? = nil,
+        subtitleDelayMs: Int? = nil,
+        preferredSubtitleLanguage: String? = nil
+    ) {
+        var map = titlePlaybackPrefsMap
+        let key = playbackPrefKey(for: meta)
+        var pref = map[key] ?? TitlePlaybackPreference()
+        if let speed { pref.speed = speed }
+        if let subtitleDelayMs { pref.subtitleDelayMs = subtitleDelayMs }
+        if let preferredSubtitleLanguage { pref.preferredSubtitleLanguage = preferredSubtitleLanguage }
+        map[key] = pref
+        if let data = try? JSONEncoder().encode(map),
+           let str = String(data: data, encoding: .utf8) {
+            titlePlaybackPrefsData = str
+        }
+    }
+
+    struct SceneBookmark: Codable, Identifiable, Equatable {
+        let id: String
+        let mediaKey: String
+        let title: String
+        let timestampSeconds: Double
+        let emoji: String
+        let createdAt: Date
+    }
+
+    private var allSceneBookmarks: [SceneBookmark] {
+        guard let data = sceneBookmarksData.data(using: .utf8),
+              let arr = try? JSONDecoder().decode([SceneBookmark].self, from: data) else { return [] }
+        return arr
+    }
+
+    func sceneBookmarks(for meta: MetaPreview) -> [SceneBookmark] {
+        let key = playbackPrefKey(for: meta)
+        return allSceneBookmarks
+            .filter { $0.mediaKey == key }
+            .sorted { $0.timestampSeconds < $1.timestampSeconds }
+    }
+
+    func addSceneBookmark(for meta: MetaPreview, timestampSeconds: Double, emoji: String, label: String) {
+        var arr = allSceneBookmarks
+        let bm = SceneBookmark(
+            id: UUID().uuidString,
+            mediaKey: playbackPrefKey(for: meta),
+            title: label,
+            timestampSeconds: max(0, timestampSeconds),
+            emoji: emoji,
+            createdAt: Date()
+        )
+        arr.append(bm)
+        if let data = try? JSONEncoder().encode(arr),
+           let str = String(data: data, encoding: .utf8) {
+            sceneBookmarksData = str
+            objectWillChange.send()
+        }
+    }
+
+    func removeSceneBookmark(id: String) {
+        var arr = allSceneBookmarks
+        arr.removeAll { $0.id == id }
+        if let data = try? JSONEncoder().encode(arr),
+           let str = String(data: data, encoding: .utf8) {
+            sceneBookmarksData = str
+            objectWillChange.send()
+        }
+    }
+
+    var effectiveSubtitleColorHex: String {
+        guard adaptiveSubtitleContrast, subtitleColorHex.uppercased() == "#FFFFFF" else {
+            return subtitleColorHex
+        }
+        let hour = Calendar.current.component(.hour, from: Date())
+        let isNightWindow = hour >= 21 || hour < 6 || audioNightMode == "Night"
+        return isNightWindow ? "#C8C8C8" : subtitleColorHex
+    }
+
+    var watchStats: WatchStatsSummary {
+        let movies = watchedItems.filter { $0.type == "movie" }.count
+        let series = watchedItems.filter { $0.type != "movie" }.count
+        let minutes = watchedItems.reduce(0) { acc, item in
+            if let raw = item.runtime {
+                let digits = raw.filter(\.isNumber)
+                if let m = Int(digits), m > 0 && m < 600 {
+                    return acc + m
+                }
+            }
+            return acc + (item.type == "movie" ? 110 : 45)
+        }
+        var genreCounts: [String: Int] = [:]
+        for item in watchedItems + continueWatching.map(\.meta) {
+            for g in item.genres ?? [] {
+                let trimmed = g.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !trimmed.isEmpty {
+                    genreCounts[trimmed, default: 0] += 1
+                }
+            }
+        }
+        let top = genreCounts.sorted { $0.value > $1.value }.prefix(3).map(\.key)
+        return WatchStatsSummary(
+            totalWatched: watchedItems.count,
+            moviesWatched: movies,
+            seriesWatched: series,
+            estimatedHours: max(0, Int((Double(minutes) / 60.0).rounded())),
+            savedCount: libraryItems.count,
+            topGenres: top
+        )
+    }
+
+    // MARK: - Smart Home Scoring & Hidden Items
+
+    var hiddenHomeRows: [String] {
+        guard let data = hiddenHomeRowIDsData.data(using: .utf8),
+              let arr = try? JSONDecoder().decode([String].self, from: data) else { return [] }
+        return arr
+    }
+
+    var hiddenHomeTitleKeys: [String] {
+        guard let data = hiddenHomeTitleKeysData.data(using: .utf8),
+              let arr = try? JSONDecoder().decode([String].self, from: data) else { return [] }
+        return arr
+    }
+
+    private var titleFeedbackMap: [String: Int] {
+        guard let data = titleFeedbackData.data(using: .utf8),
+              let map = try? JSONDecoder().decode([String: Int].self, from: data) else { return [:] }
+        return map
+    }
+
+    func titleFeedback(for item: MetaPreview) -> Int {
+        titleFeedbackMap[item.stableKey] ?? 0
+    }
+
+    func setTitleFeedback(_ value: Int, for item: MetaPreview) {
+        var map = titleFeedbackMap
+        if map[item.stableKey] == value {
+            map.removeValue(forKey: item.stableKey)
+        } else {
+            map[item.stableKey] = value
+        }
+        if let data = try? JSONEncoder().encode(map),
+           let str = String(data: data, encoding: .utf8) {
+            titleFeedbackData = str
+            objectWillChange.send()
+        }
+    }
+
+    func isHomeRowHidden(_ id: String) -> Bool {
+        hiddenHomeRows.contains(id)
+    }
+
+    func hideHomeRow(_ id: String) {
+        var arr = hiddenHomeRows
+        guard !arr.contains(id) else { return }
+        arr.append(id)
+        if let data = try? JSONEncoder().encode(arr),
+           let str = String(data: data, encoding: .utf8) {
+            hiddenHomeRowIDsData = str
+            objectWillChange.send()
+        }
+    }
+
+    func unhideHomeRow(_ id: String) {
+        var arr = hiddenHomeRows
+        arr.removeAll { $0 == id }
+        if let data = try? JSONEncoder().encode(arr),
+           let str = String(data: data, encoding: .utf8) {
+            hiddenHomeRowIDsData = str
+            objectWillChange.send()
+        }
+    }
+
+    func isTitleHiddenOnHome(_ item: MetaPreview) -> Bool {
+        hiddenHomeTitleKeys.contains(item.stableKey)
+    }
+
+    func hideTitleOnHome(_ item: MetaPreview) {
+        var arr = hiddenHomeTitleKeys
+        guard !arr.contains(item.stableKey) else { return }
+        arr.append(item.stableKey)
+        if let data = try? JSONEncoder().encode(arr),
+           let str = String(data: data, encoding: .utf8) {
+            hiddenHomeTitleKeysData = str
+            objectWillChange.send()
+        }
+    }
+
+    func unhideTitleOnHome(_ key: String) {
+        var arr = hiddenHomeTitleKeys
+        arr.removeAll { $0 == key }
+        if let data = try? JSONEncoder().encode(arr),
+           let str = String(data: data, encoding: .utf8) {
+            hiddenHomeTitleKeysData = str
+            objectWillChange.send()
+        }
+    }
+
+    func clearAllHiddenHomeItems() {
+        hiddenHomeRowIDsData = "[]"
+        hiddenHomeTitleKeysData = "[]"
+        objectWillChange.send()
+    }
+
+    func smartHomeGenreWeights() -> [String: Double] {
+        var weights: [String: Double] = [:]
+        if smartHomeUseHistory {
+            for item in continueWatching.map(\.meta) {
+                for g in item.genres ?? [] {
+                    let key = g.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                    if !key.isEmpty { weights[key, default: 0] += 1.5 }
+                }
+            }
+            for item in watchedItems {
+                for g in item.genres ?? [] {
+                    let key = g.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                    if !key.isEmpty { weights[key, default: 0] += 1.0 }
+                }
+            }
+        }
+        if smartHomeUseRatingsFavorites {
+            let feedback = titleFeedbackMap
+            for item in libraryItems {
+                let mult = feedback[item.stableKey] == 1 ? 2.5 : (feedback[item.stableKey] == -1 ? -2.0 : 1.8)
+                for g in item.genres ?? [] {
+                    let key = g.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                    if !key.isEmpty { weights[key, default: 0] += mult }
+                }
+            }
+            let pool = homeSections.flatMap(\.items)
+            for (key, val) in feedback where val != 0 {
+                if let match = pool.first(where: { $0.stableKey == key }) {
+                    let delta = val > 0 ? 2.2 : -2.5
+                    for g in match.genres ?? [] {
+                        let gKey = g.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                        if !gKey.isEmpty { weights[gKey, default: 0] += delta }
+                    }
+                }
+            }
+        }
+        return weights
+    }
+
+    func smartHomeScore(for item: MetaPreview, weights: [String: Double]) -> Double {
+        var score: Double = 0
+        if let raw = item.imdbRating, let r = Double(raw) {
+            score += (r > 10 ? r / 10.0 : r) * 0.45
+        }
+        for g in item.genres ?? [] {
+            let key = g.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            score += weights[key] ?? 0
+        }
+        if smartHomeUseRatingsFavorites {
+            let fb = titleFeedback(for: item)
+            if fb > 0 { score += 5.0 }
+            else if fb < 0 { score -= 12.0 }
+            if isInLibrary(item) { score += 1.2 }
+        }
+        return score
+    }
+
+    func timeOfDayShelfConfig(from pool: [MetaPreview]) -> (title: String, items: [MetaPreview]) {
+        let hour = Calendar.current.component(.hour, from: Date())
+        let (title, keywords): (String, [String]) = {
+            switch hour {
+            case 5..<12:
+                return ("Easy Morning Watches", ["documentary", "animation", "family", "comedy"])
+            case 12..<17:
+                return ("Afternoon Picks", ["action", "adventure", "comedy", "sci-fi"])
+            case 17..<22:
+                return ("Prime Time Tonight", ["drama", "sci-fi", "mystery", "adventure"])
+            default:
+                return ("Late Night Thrills", ["thriller", "horror", "crime", "mystery"])
+            }
+        }()
+        let filtered = pool.filter { item in
+            let gs = (item.genres ?? []).map { $0.lowercased() }
+            return keywords.contains { kw in gs.contains { $0.contains(kw) } }
+        }
+        return (title, Array((filtered.isEmpty ? pool : filtered).prefix(18)))
     }
 
     func pickRandomTitle(category: ShuffleCategory) -> MetaPreview? {

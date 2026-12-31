@@ -5,6 +5,7 @@ struct LibraryView: View {
     let namespace: Namespace.ID
 
     @State private var segment: LibrarySegment = .saved
+    @Namespace private var libraryTabNamespace
 
     enum LibrarySegment: String, CaseIterable, Identifiable {
         case saved = "Saved"
@@ -56,7 +57,10 @@ struct LibraryView: View {
                 }
             } else {
                 ScrollView {
-                    Group {
+                    VStack(alignment: .leading, spacing: 14) {
+                        if segment == .saved || segment == .watching || segment == .watched {
+                            watchStatsCard
+                        }
                         switch segment {
                         case .saved, .watching, .watched, .cloud:
                             posterGrid
@@ -139,6 +143,52 @@ struct LibraryView: View {
         }
     }
 
+    private var watchStatsCard: some View {
+        let stats = store.watchStats
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 8) {
+                Image(systemName: "chart.bar.fill")
+                    .font(.caption.weight(.bold))
+                    .foregroundStyle(store.theme.accent)
+                Text("Watch Stats")
+                    .font(.subheadline.weight(.bold))
+                    .foregroundStyle(.white)
+                Spacer()
+                if !stats.topGenres.isEmpty {
+                    Text(stats.topGenres.prefix(2).joined(separator: " · "))
+                        .font(.caption2.weight(.medium))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+            }
+
+            HStack(spacing: 10) {
+                watchStatTile(value: "\(stats.totalWatched)", label: "Watched")
+                watchStatTile(value: "\(stats.estimatedHours)h", label: "Est. Time")
+                watchStatTile(value: "\(stats.moviesWatched)", label: "Movies")
+                watchStatTile(value: "\(stats.seriesWatched)", label: "Series")
+            }
+        }
+        .padding(14)
+        .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .strokeBorder(Color.white.opacity(0.12), lineWidth: 0.75)
+        )
+    }
+
+    private func watchStatTile(value: String, label: String) -> some View {
+        VStack(spacing: 2) {
+            Text(value)
+                .font(.headline.weight(.bold).monospacedDigit())
+                .foregroundStyle(.white)
+            Text(label)
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+        }
+        .frame(maxWidth: .infinity)
+    }
+
     private var posterGrid: some View {
         LazyVGrid(columns: columns, spacing: 14) {
             ForEach(filteredItems) { item in
@@ -150,7 +200,8 @@ struct LibraryView: View {
                         item: item,
                         width: 104,
                         isWatched: store.isWatched(item),
-                        dimIfWatched: false
+                        dimIfWatched: false,
+                        enableContextMenu: false
                     )
                     .xoMatchedSource(id: "lib-\(item.stableKey)", namespace: namespace)
                 }
@@ -380,13 +431,42 @@ struct LibraryView: View {
                 .padding(.horizontal, 16)
                 .padding(.top, 6)
 
-            Picker("Filter", selection: $segment) {
-                ForEach(LibrarySegment.allCases) { seg in
-                    Text(seg.rawValue).tag(seg)
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 4) {
+                    ForEach(LibrarySegment.allCases) { seg in
+                        let isSelected = segment == seg
+                        Button {
+                            guard segment != seg else { return }
+                            XOHaptics.selection()
+                            withAnimation(.spring(response: 0.28, dampingFraction: 0.82)) {
+                                segment = seg
+                            }
+                        } label: {
+                            Text(seg.rawValue)
+                                .font(.subheadline.weight(isSelected ? .semibold : .medium))
+                                .foregroundStyle(isSelected ? .white : .white.opacity(0.68))
+                                .fixedSize(horizontal: true, vertical: false)
+                                .padding(.horizontal, 13)
+                                .padding(.vertical, 7)
+                                .background {
+                                    if isSelected {
+                                        Capsule()
+                                            .fill(Color.white.opacity(0.20))
+                                            .overlay(
+                                                Capsule().strokeBorder(Color.white.opacity(0.24), lineWidth: 0.6)
+                                            )
+                                            .matchedGeometryEffect(id: "libraryTabPill", in: libraryTabNamespace)
+                                    }
+                                }
+                        }
+                        .buttonStyle(.plain)
+                    }
                 }
+                .padding(4)
+                .background(.ultraThinMaterial, in: Capsule())
+                .overlay(Capsule().strokeBorder(Color.white.opacity(0.14), lineWidth: 0.6))
+                .padding(.horizontal, 16)
             }
-            .pickerStyle(.segmented)
-            .padding(.horizontal, 16)
         }
     }
 }
