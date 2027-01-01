@@ -24,6 +24,24 @@ enum HomeShelfID: String, CaseIterable, Identifiable, Codable {
     }
 }
 
+
+
+enum TabBarStyle: String, CaseIterable, Identifiable {
+    case dualMiniPill = "Dual Mini-Pill"
+    case cornerOrb = "Corner Orb"
+
+    var id: String { rawValue }
+}
+
+enum DetailHeaderStyle: String, CaseIterable, Identifiable {
+    case sheerCircle = "Sheer Circle"
+    case glassSquircle = "Glass Squircle"
+    case floatingCapsule = "Floating Capsule"
+    case borderless = "Borderless"
+
+    var id: String { rawValue }
+}
+
 @MainActor
 final class NuvioXOStore: ObservableObject {
     // MARK: - Appearance & Combined NuvioXO + NuvioEnhanced Preferences
@@ -238,12 +256,24 @@ final class NuvioXOStore: ObservableObject {
     @AppStorage("xo.autoOriginalAudioByCountry") var autoOriginalAudioByCountry: Bool = false
     @AppStorage("xo.dualSubtitlesEnabled") var dualSubtitlesEnabled: Bool = false
     @AppStorage("xo.secondarySubtitleLanguage") var secondarySubtitleLanguage: String = "eng"
-    @AppStorage("xo.introSplashTheme") var introSplashTheme: String = "Obsidian Glass"
+    @AppStorage("xo.introSplashTheme") var introSplashTheme: String = "Aura Glass"
     @AppStorage("xo.midnightDimmerAmount") var midnightDimmerAmount: Double = 0.0
     @AppStorage("xo.audioCrossfadeEnabled") var audioCrossfadeEnabled: Bool = true
     @AppStorage("xo.zenPlayerMode") var zenPlayerMode: Bool = false
     @AppStorage("xo.seasonsDisplayPosters") var seasonsDisplayPosters: Bool = false
     @AppStorage("xo.pinLogoOnDetailScroll") var pinLogoOnDetailScroll: Bool = true
+    @AppStorage("xo.detailHeaderStyle") var detailHeaderStyleRaw: String = DetailHeaderStyle.sheerCircle.rawValue
+
+    var detailHeaderStyle: DetailHeaderStyle {
+        get { DetailHeaderStyle(rawValue: detailHeaderStyleRaw) ?? .sheerCircle }
+        set { detailHeaderStyleRaw = newValue.rawValue }
+    }
+    @AppStorage("xo.tabBarStyle") var tabBarStyleRaw: String = TabBarStyle.dualMiniPill.rawValue
+
+    var tabBarStyle: TabBarStyle {
+        get { TabBarStyle(rawValue: tabBarStyleRaw) ?? .dualMiniPill }
+        set { tabBarStyleRaw = newValue.rawValue }
+    }
     @AppStorage("xo.spotlightKenBurnsEnabled") var spotlightKenBurnsEnabled: Bool = true
     @AppStorage("xo.autoSkipRecapWhenBingeing") var autoSkipRecapWhenBingeing: Bool = true
     @AppStorage("xo.moodRingThemeSync") var moodRingThemeSync: Bool = false
@@ -334,6 +364,8 @@ final class NuvioXOStore: ObservableObject {
     @Published var heroItems: [MetaPreview] = []
     @Published var homeSections: [HomeCatalogSection] = []
     @Published var streamingServices: [StreamingServiceCard] = StreamingServiceCard.defaults
+    @Published var quickTrailerItem: MetaPreview? = nil
+    private var hasPrefetchedServices: Bool = false
     @Published var serviceBackdrops: [String: [String]] = [:]
     @Published var heroEnrichments: [String: HeroEnrichmentInfo] = [:]
     @Published var heroDominantColors: [String: Color] = [:]
@@ -999,7 +1031,28 @@ final class NuvioXOStore: ObservableObject {
         try await addAddon(url: normalized, insertAtFront: true)
     }
 
+    private var serviceCatalogCache: [String: (timestamp: Date, sections: [HomeCatalogSection])] = [:]
+
+    func prefetchTopStreamingServices() {
+        guard !hasPrefetchedServices else { return }
+        hasPrefetchedServices = true
+        let topServices = Array(streamingServices.prefix(5))
+        Task.detached(priority: .utility) {
+            for svc in topServices {
+                let isCached = await MainActor.run {
+                    self.serviceCatalogCache[svc.id] != nil
+                }
+                if !isCached {
+                    _ = await self.fetchCatalogs(for: svc)
+                }
+            }
+        }
+    }
+
     func fetchCatalogs(for service: StreamingServiceCard) async -> [HomeCatalogSection] {
+        if let cached = serviceCatalogCache[service.id], Date().timeIntervalSince(cached.timestamp) < 600, !cached.sections.isEmpty {
+            return cached.sections
+        }
         let enabled = addons.filter { $0.enabled && $0.manifest != nil }
         var matching: [(ManagedAddon, AddonCatalog, String?)] = []
 
@@ -1055,43 +1108,49 @@ final class NuvioXOStore: ObservableObject {
             }
         }
 
-        // Fallback / supplement with TMDB Watch Providers so Apple TV+, Disney+, Prime, Max, Hulu, etc. ALWAYS populate!
-        let hasMovies = sections.contains { $0.catalog.type == "movie" }
-        let hasSeries = sections.contains { $0.catalog.type == "series" }
+        // Fallback / supplement with TMDB Watch Providers in parallel so every platform has a vast catalog.
+        let movieItemCount = sections.filter { $0.catalog.type == "movie" }.reduce(0) { $0 + $1.items.count }
+        let seriesItemCount = sections.filter { $0.catalog.type == "series" }.reduce(0) { $0 + $1.items.count }
+        let needMovies = movieItemCount < 25
+        let needSeries = seriesItemCount < 25
         let cred = tmdbEnabled ? tmdbAPIKey : ""
         let lang = tmdbLanguage
         let dummyAddon = ManagedAddon(manifestUrl: "https://api.themoviedb.org/3", enabled: true)
 
-        if !hasMovies {
-            let movies = await fetchMultiPageWatchProvider(providerId: service.tmdbProviderId, type: "movie", credential: cred, language: lang, pages: 3)
-            if !movies.isEmpty {
-                sections.append(HomeCatalogSection(
-                    id: "tmdb-svc::\(service.id)::movie",
-                    title: "\(service.name) • Movies",
-                    addonName: "TMDB",
-                    addon: dummyAddon,
-                    catalog: AddonCatalog(type: "movie", id: "tmdb-\(service.id)", name: service.name),
-                    items: movies,
-                    tmdbProviderId: service.tmdbProviderId
-                ))
-            }
+        async let fetchedMovies: [MetaPreview] = needMovies
+            ? fetchMultiPageWatchProvider(providerId: service.tmdbProviderId, type: "movie", credential: cred, language: lang, pages: 5)
+            : []
+        async let fetchedSeries: [MetaPreview] = needSeries
+            ? fetchMultiPageWatchProvider(providerId: service.tmdbProviderId, type: "series", credential: cred, language: lang, pages: 5)
+            : []
+
+        let (movies, series) = await (fetchedMovies, fetchedSeries)
+        if !movies.isEmpty {
+            sections.append(HomeCatalogSection(
+                id: "tmdb-svc::\(service.id)::movie",
+                title: "\(service.name) • Movies",
+                addonName: "TMDB",
+                addon: dummyAddon,
+                catalog: AddonCatalog(type: "movie", id: "tmdb-\(service.id)", name: service.name),
+                items: movies,
+                tmdbProviderId: service.tmdbProviderId
+            ))
+        }
+        if !series.isEmpty {
+            sections.append(HomeCatalogSection(
+                id: "tmdb-svc::\(service.id)::series",
+                title: "\(service.name) • Series",
+                addonName: "TMDB",
+                addon: dummyAddon,
+                catalog: AddonCatalog(type: "series", id: "tmdb-\(service.id)", name: service.name),
+                items: series,
+                tmdbProviderId: service.tmdbProviderId
+            ))
         }
 
-        if !hasSeries {
-            let series = await fetchMultiPageWatchProvider(providerId: service.tmdbProviderId, type: "series", credential: cred, language: lang, pages: 3)
-            if !series.isEmpty {
-                sections.append(HomeCatalogSection(
-                    id: "tmdb-svc::\(service.id)::series",
-                    title: "\(service.name) • Series",
-                    addonName: "TMDB",
-                    addon: dummyAddon,
-                    catalog: AddonCatalog(type: "series", id: "tmdb-\(service.id)", name: service.name),
-                    items: series,
-                    tmdbProviderId: service.tmdbProviderId
-                ))
-            }
+        if !sections.isEmpty {
+            serviceCatalogCache[service.id] = (timestamp: Date(), sections: sections)
         }
-
         return sections
     }
 

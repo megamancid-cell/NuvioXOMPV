@@ -312,6 +312,18 @@ struct SettingsView: View {
                 }
             }
             cardDivider
+            pickerRow(icon: "rectangle.topthird.inset.filled", color: .pink, title: "Detail Header Style", selection: $store.detailHeaderStyleRaw) {
+                ForEach(DetailHeaderStyle.allCases) { style in
+                    Text(style.rawValue).tag(style.rawValue)
+                }
+            }
+            cardDivider
+            pickerRow(icon: "dock.rectangle", color: .purple, title: "Tab Bar Style", selection: $store.tabBarStyleRaw) {
+                ForEach(TabBarStyle.allCases) { style in
+                    Text(style.rawValue).tag(style.rawValue)
+                }
+            }
+            cardDivider
             toggleRow(icon: "dock.rectangle", color: .blue, title: "Collapsible Tab Bar", isOn: $store.collapsibleTabBarEnabled)
             cardDivider
             toggleRow(icon: "square.3.layers.3d", color: .purple, title: "Liquid Glass Surfaces", isOn: $store.glassUIEnabled)
@@ -943,7 +955,7 @@ struct SettingsView: View {
         return VStack(spacing: 0) {
             Button {
                 XOHaptics.selection()
-                withAnimation(.spring(response: 0.30, dampingFraction: 0.84)) {
+                withAnimation(.spring(response: 0.34, dampingFraction: 0.88)) {
                     if isExpanded {
                         _ = expandedSections.remove(title)
                     } else {
@@ -976,7 +988,7 @@ struct SettingsView: View {
                 VStack(spacing: 0) {
                     content()
                 }
-                .transition(.opacity.combined(with: .move(edge: .top)))
+                .transition(.opacity)
             }
         }
         .xoLiquidGlass(enabled: store.glassUIEnabled, style: store.glassStyle, cornerRadius: 18)

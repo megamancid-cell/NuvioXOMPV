@@ -14,9 +14,6 @@ struct PosterCardView: View {
     @AppStorage("xo.posterCornerRadius") private var storedCornerRadius: Double = 12
     @AppStorage("xo.showPosterRatings") private var showPosterRatings: Bool = true
     @State private var posterRevealed: Bool = false
-    @State private var showQuickTrailer: Bool = false
-    @State private var quickTrailerKey: String? = nil
-    @State private var isLoadingTrailer: Bool = false
 
     private var aspectRatio: CGFloat {
         switch item.posterShape ?? .poster {
@@ -79,7 +76,7 @@ struct PosterCardView: View {
                             .foregroundStyle(.white)
                             .padding(.horizontal, 7)
                             .padding(.vertical, 3)
-                            .background(.ultraThinMaterial, in: Capsule())
+                            .background(Color.black.opacity(0.62), in: Capsule())
                             .overlay(
                                 Capsule().strokeBorder(.white.opacity(0.20), lineWidth: 0.6)
                             )
@@ -142,54 +139,10 @@ struct PosterCardView: View {
                 )
         )
         .shadow(color: .black.opacity(0.28), radius: 5, y: 3)
-        .sheet(isPresented: $showQuickTrailer) {
-            NavigationStack {
-                ZStack {
-                    Color.black.ignoresSafeArea()
-                    if isLoadingTrailer {
-                        ProgressView("Loading trailer…")
-                            .tint(.white)
-                            .foregroundStyle(.white)
-                    } else if let key = quickTrailerKey, !key.isEmpty {
-                        YouTubeAutoplayEmbedView(videoKey: key, isMuted: false)
-                            .aspectRatio(16 / 9, contentMode: .fit)
-                            .padding(.horizontal, 12)
-                    } else {
-                        VStack(spacing: 8) {
-                            Image(systemName: "film.slash")
-                                .font(.title2)
-                                .foregroundStyle(.secondary)
-                            Text("No trailer found for \(item.name).")
-                                .font(.subheadline)
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-                }
-                .navigationTitle(item.name)
-                .navigationBarTitleDisplayMode(.inline)
-                .toolbar {
-                    ToolbarItem(placement: .topBarTrailing) {
-                        Button("Done") { showQuickTrailer = false }
-                    }
-                }
-            }
-            .presentationDetents([.medium])
-            .preferredColorScheme(.dark)
-        }
         .contextMenu {
             if enableContextMenu {
                 Button {
-                    showQuickTrailer = true
-                    if quickTrailerKey == nil {
-                        isLoadingTrailer = true
-                        Task {
-                            let details = await store.fetchDetails(for: item)
-                            await MainActor.run {
-                                quickTrailerKey = details?.primaryYouTubeTrailerId
-                                isLoadingTrailer = false
-                            }
-                        }
-                    }
+                    store.quickTrailerItem = item
                 } label: {
                     Label("Quick Trailer Preview", systemImage: "play.rectangle.fill")
                 }

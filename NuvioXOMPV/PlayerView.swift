@@ -373,11 +373,12 @@ final class PlayerController: ObservableObject {
                     break
                 }
             }
-            let target = self
-            await MainActor.run {
-                target?.isHDRStream = hasHDR
-                if hasHDR {
-                    target?.adaptiveGlassTint = nil
+            let isHDR = hasHDR
+            await MainActor.run { [weak self] in
+                guard let self else { return }
+                self.isHDRStream = isHDR
+                if isHDR {
+                    self.adaptiveGlassTint = nil
                 }
             }
         }
@@ -719,10 +720,10 @@ final class PlayerController: ObservableObject {
                     }
                 }
             }
-            parsed.sort { $0.bandwidth > $1.bandwidth }
-            guard !parsed.isEmpty else { return }
-            await MainActor.run {
-                self?.hlsVariants = parsed
+            let sortedVariants = parsed.sorted { $0.bandwidth > $1.bandwidth }
+            guard !sortedVariants.isEmpty else { return }
+            await MainActor.run { [weak self] in
+                self?.hlsVariants = sortedVariants
             }
         }
     }
@@ -765,9 +766,10 @@ final class PlayerController: ObservableObject {
                 }
             }
             if image == nil, let ffmpeg, !Task.isCancelled {
+                nonisolated(unsafe) let previewGen = ffmpeg
                 let jpegData: Data? = await withCheckedContinuation { continuation in
                     self.ffmpegPreviewQueue.async {
-                        let data = ffmpeg.frameJpeg(positionMs: positionMs, maxWidth: 360)
+                        let data = previewGen.frameJpeg(positionMs: positionMs, maxWidth: 360)
                         continuation.resume(returning: data)
                     }
                 }
@@ -1146,8 +1148,9 @@ final class PlayerController: ObservableObject {
                 ?? ""
             let parsed = Self.parseSubtitles(raw)
             self.subtitleCues = parsed
+            let cueTuples = parsed.map { (start: $0.start, end: $0.end, text: $0.text) }
             self.mpvController?.setExternalPiPSubtitleCues(
-                parsed.map { (start: $0.start, end: $0.end, text: $0.text) },
+                cueTuples,
                 syncOffset: self.subtitleSyncOffset,
                 stripSDH: self.stripSDH
             )
@@ -1973,7 +1976,7 @@ struct PlayerView: View {
             }
         } else if showControls || showInfoOverlay {
             hudOverlay
-                .transition(.opacity)
+                .transition(.opacity.combined(with: .scale(scale: 0.992)))
         }
 
         if shouldShowUpNextCard, let nextId = resolvedNextVideoId {
@@ -3846,13 +3849,25 @@ struct PlayerView: View {
 
                     Button {
                         controller.refreshMediaTracks()
-                        withAnimation(.spring(response: 0.26, dampingFraction: 0.85)) {
+                        withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
                             activePanel = activePanel == .subtitles ? .none : .subtitles
                         }
                     } label: {
                         Image(systemName: "captions.bubble.fill")
                             .font(.system(size: 16, weight: .semibold))
                             .foregroundStyle((selectedSubtitle != "Off" || activePanel == .subtitles) ? store.theme.accent : .white)
+                            .frame(width: 38, height: 38)
+                    }
+
+                    Button {
+                        controller.refreshMediaTracks()
+                        withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
+                            activePanel = activePanel == .audio ? .none : .audio
+                        }
+                    } label: {
+                        Image(systemName: "waveform")
+                            .font(.system(size: 16, weight: .semibold))
+                            .foregroundStyle(activePanel == .audio ? store.theme.accent : .white)
                             .frame(width: 38, height: 38)
                     }
 
@@ -3923,9 +3938,10 @@ struct PlayerView: View {
                             .foregroundStyle(.white.opacity(0.94))
                             .padding(.horizontal, 8)
                             .padding(.vertical, 3)
+                            .background(Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
                             .overlay(
                                 RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                    .strokeBorder(Color.white.opacity(0.45), lineWidth: 1)
+                                    .strokeBorder(Color.white.opacity(0.32), lineWidth: 0.85)
                             )
                     }
                     Spacer(minLength: 8)
@@ -4005,8 +4021,8 @@ struct PlayerView: View {
             HStack(spacing: 10) {
                 ViewThatFits(in: .horizontal) {
                     bottomBarIcons
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 4)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5)
                         .xoLiquidGlass(enabled: store.playerGlassControls, style: store.glassStyle, cornerRadius: 99, tint: store.adaptivePlayerGlass ? controller.adaptiveGlassTint : nil)
 
                     ScrollViewReader { proxy in
@@ -4028,15 +4044,14 @@ struct PlayerView: View {
                             }
 
                             Button {
-                                withAnimation(.spring(response: 0.26, dampingFraction: 0.85)) {
+                                withAnimation(.easeInOut(duration: 0.22)) {
                                     proxy.scrollTo("bottomBarEnd", anchor: .trailing)
-                                    activePanel = activePanel == .audio ? .none : .audio
                                 }
                             } label: {
                                 Image(systemName: "chevron.right")
-                                    .font(.system(size: 14, weight: .bold))
-                                    .foregroundStyle(activePanel == .audio ? store.theme.accent : .white.opacity(0.85))
-                                    .frame(width: 24, height: 38)
+                                    .font(.system(size: 11, weight: .bold))
+                                    .foregroundStyle(.white.opacity(0.65))
+                                    .frame(width: 18, height: 38)
                             }
                             .buttonStyle(.plain)
                         }
@@ -5426,8 +5441,8 @@ private struct CustomScrubBar: View {
             let progress = min(max(value / max(total, 1), 0), 1)
             let bufferedFrac = min(max(buffered / max(total, 1), 0), 1)
             let thumbX = width * progress
-            let trackHeight: CGFloat = isDragging ? 5 : 3
-            let handleSize: CGFloat = isDragging ? 17 : 11
+            let trackHeight: CGFloat = isDragging ? 5.5 : 3.5
+            let handleSize: CGFloat = isDragging ? 18 : 12
 
             ZStack(alignment: .leading) {
                 Capsule()
@@ -5456,7 +5471,10 @@ private struct CustomScrubBar: View {
             .gesture(
                 DragGesture(minimumDistance: 0)
                     .onChanged { gesture in
-                        if !isDragging { isDragging = true }
+                        if !isDragging {
+                            isDragging = true
+                            XOHaptics.light()
+                        }
                         let fraction = min(max(gesture.location.x / width, 0), 1)
                         onScrubChanged(fraction * total)
                     }

@@ -27,27 +27,27 @@ struct ScrollCollapseTracker: ViewModifier {
                     prevY = newY
 
                     let now = Date()
-                    guard now.timeIntervalSince(lastToggleTime) > 0.16 else { return }
+                    guard now.timeIntervalSince(lastToggleTime) > 0.22 else { return }
 
                     let delta = newY - anchorY
                     if newY <= 12 {
                         if store.isTabBarCollapsed {
                             lastToggleTime = now
-                            withAnimation(.spring(response: 0.32, dampingFraction: 0.76)) {
+                            withAnimation(.spring(response: 0.36, dampingFraction: 0.86)) {
                                 store.isTabBarCollapsed = false
                             }
                         }
                         anchorY = newY
-                    } else if newY > 24 && delta > 18 && !store.isTabBarCollapsed {
+                    } else if newY > 24 && delta > 22 && !store.isTabBarCollapsed {
                         lastToggleTime = now
                         anchorY = newY
-                        withAnimation(.spring(response: 0.32, dampingFraction: 0.76)) {
+                        withAnimation(.spring(response: 0.36, dampingFraction: 0.86)) {
                             store.isTabBarCollapsed = true
                         }
-                    } else if delta < -18 && store.isTabBarCollapsed {
+                    } else if delta < -22 && store.isTabBarCollapsed {
                         lastToggleTime = now
                         anchorY = newY
-                        withAnimation(.spring(response: 0.32, dampingFraction: 0.76)) {
+                        withAnimation(.spring(response: 0.36, dampingFraction: 0.86)) {
                             store.isTabBarCollapsed = false
                         }
                     }
@@ -58,9 +58,34 @@ struct ScrollCollapseTracker: ViewModifier {
     }
 }
 
+private struct HideTabBarModifier: ViewModifier {
+    @EnvironmentObject private var store: NuvioXOStore
+    @State private var didIncrement: Bool = false
+
+    func body(content: Content) -> some View {
+        content
+            .onAppear {
+                if !didIncrement {
+                    didIncrement = true
+                    store.activeDetailCount += 1
+                }
+            }
+            .onDisappear {
+                if didIncrement {
+                    didIncrement = false
+                    store.activeDetailCount = max(0, store.activeDetailCount - 1)
+                }
+            }
+    }
+}
+
 extension View {
     func xoTrackScrollCollapse() -> some View {
         modifier(ScrollCollapseTracker())
+    }
+
+    func xoHideTabBar() -> some View {
+        modifier(HideTabBarModifier())
     }
 }
 
@@ -86,6 +111,7 @@ struct RootTabView: View {
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .animation(.easeOut(duration: 0.18), value: selectedTab)
             .onChange(of: selectedTab) { _, newTab in
                 if !visitedTabs.contains(newTab) {
                     visitedTabs.insert(newTab)
@@ -119,7 +145,7 @@ struct RootTabView: View {
                     .transition(.move(edge: .bottom).combined(with: .opacity))
                 }
             }
-            .padding(.bottom, store.tabBarModeRaw == "Docked" ? 0 : 28)
+            .padding(.bottom, store.tabBarModeRaw == "Docked" ? 0 : 8)
             .ignoresSafeArea(.container, edges: .bottom)
             .animation(.spring(response: 0.36, dampingFraction: 0.86), value: store.activeDetailCount)
         }
@@ -129,6 +155,10 @@ struct RootTabView: View {
                     .id(session.id)
                     .environmentObject(store)
             }
+        }
+        .sheet(item: $store.quickTrailerItem) { item in
+            QuickTrailerPreviewSheet(item: item)
+                .environmentObject(store)
         }
         .onReceive(NotificationCenter.default.publisher(for: playerPictureInPictureRestoreUINotification)) { _ in
             if store.activeSession != nil, !store.isPlayerPresented {
@@ -188,31 +218,34 @@ private struct FloatingLiquidNavBar: View {
                 }
 
                 HStack(spacing: 10) {
-                    miniPillButton
+                    if store.tabBarStyle == .cornerOrb {
+                        cornerOrbButton
+                        Spacer()
+                    } else {
+                        miniPillButton
 
-                    Spacer()
+                        Spacer()
 
-                    Button {
-                        UIImpactFeedbackGenerator(style: .soft).impactOccurred()
-                        withAnimation(.spring(response: 0.36, dampingFraction: 0.80)) {
-                            selectedTab = .search
-                            store.isTabBarCollapsed = false
-                        }
-                    } label: {
-                        liquidGlassCircleChrome
-                            .overlay {
-                                Image(systemName: "magnifyingglass")
-                                    .font(.system(size: 16, weight: .semibold))
-                                    .foregroundStyle(.white)
-                                    .shadow(color: .black.opacity(0.22), radius: 2, y: 1)
+                        Button {
+                            UIImpactFeedbackGenerator(style: .soft).impactOccurred()
+                            withAnimation(.spring(response: 0.36, dampingFraction: 0.80)) {
+                                selectedTab = .search
+                                store.isTabBarCollapsed = false
                             }
-                        .frame(width: 44, height: 44)
-                        .shadow(color: .black.opacity(0.32), radius: 10, y: 4)
+                        } label: {
+                            liquidGlassCircleChrome
+                                .overlay {
+                                    Image(systemName: "magnifyingglass")
+                                        .font(.system(size: 16, weight: .semibold))
+                                        .foregroundStyle(.white)
+                                }
+                                .frame(width: 46, height: 46)
+                        }
+                        .buttonStyle(.plain)
                     }
-                    .buttonStyle(.plain)
                 }
             }
-            .shadow(color: .black.opacity(0.40), radius: 14, y: 6)
+            .shadow(color: .black.opacity(0.34), radius: 10, y: 4)
             .transition(.scale(scale: 0.94).combined(with: .opacity))
         } else {
             expandedBar
@@ -273,6 +306,70 @@ private struct FloatingLiquidNavBar: View {
         )
     }
 
+    private var cornerOrbButton: some View {
+        let activeTab = miniHoveredTab ?? selectedTab
+        return ZStack {
+            liquidGlassCircleChrome
+                .overlay(
+                    Circle()
+                        .strokeBorder(
+                            LinearGradient(
+                                colors: [
+                                    Color.white.opacity(0.55),
+                                    store.theme.accent.opacity(0.68),
+                                    Color.white.opacity(0.18)
+                                ],
+                                startPoint: .topLeading,
+                                endPoint: .bottomTrailing
+                            ),
+                            lineWidth: 1.05
+                        )
+                )
+            Image(systemName: activeTab.systemImage)
+                .font(.system(size: 20, weight: .semibold))
+                .foregroundStyle(store.theme.accent)
+        }
+        .frame(width: 52, height: 52)
+        .scaleEffect(isDraggingMini ? 1.08 : 1.0)
+        .contentShape(Circle())
+        .onTapGesture {
+            UIImpactFeedbackGenerator(style: .soft).impactOccurred()
+            withAnimation(.spring(response: 0.34, dampingFraction: 0.82)) {
+                store.isTabBarCollapsed = false
+            }
+        }
+        .highPriorityGesture(
+            DragGesture(minimumDistance: 6, coordinateSpace: .local)
+                .onChanged { value in
+                    if !isDraggingMini {
+                        withAnimation(.spring(response: 0.25, dampingFraction: 0.8)) {
+                            isDraggingMini = true
+                        }
+                    }
+                    let scrubberWidth: CGFloat = 270
+                    let clampedX = min(max(value.location.x, 0), scrubberWidth)
+                    miniDragX = clampedX
+                    let idx = min(max(Int((clampedX / scrubberWidth) * CGFloat(tabs.count)), 0), tabs.count - 1)
+                    let target = tabs[idx]
+                    if miniHoveredTab != target {
+                        miniHoveredTab = target
+                        UISelectionFeedbackGenerator().selectionChanged()
+                    }
+                }
+                .onEnded { _ in
+                    if let target = miniHoveredTab {
+                        withAnimation(.spring(response: 0.28, dampingFraction: 0.82)) {
+                            selectedTab = target
+                        }
+                    }
+                    withAnimation(.spring(response: 0.25, dampingFraction: 0.85)) {
+                        isDraggingMini = false
+                        miniHoveredTab = nil
+                    }
+                }
+        )
+    }
+
     private var miniScrubberMagnifier: some View {
         let scrubberWidth: CGFloat = 270
         let itemWidth = scrubberWidth / CGFloat(tabs.count)
@@ -296,16 +393,12 @@ private struct FloatingLiquidNavBar: View {
                 .shadow(color: .black.opacity(0.45), radius: 16, y: 6)
 
             Capsule(style: .continuous)
-                .fill(.ultraThinMaterial)
-                .overlay(
-                    Capsule(style: .continuous)
-                        .fill(
-                            LinearGradient(
-                                colors: [Color.white.opacity(0.38), Color.white.opacity(0.08), store.theme.accent.opacity(0.22)],
-                                startPoint: .top,
-                                endPoint: .bottom
-                            )
-                        )
+                .fill(
+                    LinearGradient(
+                        colors: [Color.white.opacity(0.32), Color.white.opacity(0.08), store.theme.accent.opacity(0.22)],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
                 )
                 .overlay(
                     Capsule(style: .continuous)
@@ -364,15 +457,41 @@ private struct FloatingLiquidNavBar: View {
                 .fill(Color.clear)
                 .glassEffect(.regular.interactive(), in: shape)
         } else {
-            shape
-                .fill(Color.clear)
-                .xoLiquidGlass(enabled: store.glassUIEnabled, style: store.glassStyle, cornerRadius: isDocked ? 0 : 30)
+            refinedLiquidGlassSurface(shape: shape, isCircle: false)
         }
 #else
-        shape
-            .fill(Color.clear)
-            .xoLiquidGlass(enabled: store.glassUIEnabled, style: store.glassStyle, cornerRadius: isDocked ? 0 : 30)
+        refinedLiquidGlassSurface(shape: shape, isCircle: false)
 #endif
+    }
+
+    private func refinedLiquidGlassSurface<S: InsettableShape>(shape: S, isCircle: Bool) -> some View {
+        ZStack {
+            shape.fill(.ultraThinMaterial)
+            shape.fill(
+                LinearGradient(
+                    colors: [
+                        Color.white.opacity(isCircle ? 0.24 : 0.20),
+                        Color.black.opacity(0.18),
+                        Color.black.opacity(0.30)
+                    ],
+                    startPoint: .topLeading,
+                    endPoint: .bottomTrailing
+                )
+            )
+            shape.strokeBorder(
+                LinearGradient(
+                    colors: [
+                        Color.white.opacity(0.58),
+                        Color.white.opacity(0.14),
+                        store.theme.accent.opacity(0.26),
+                        Color.white.opacity(0.28)
+                    ],
+                    startPoint: .topLeading,
+                    endPoint: .bottomTrailing
+                ),
+                lineWidth: 0.95
+            )
+        }
     }
 
     @ViewBuilder
@@ -398,18 +517,7 @@ private struct FloatingLiquidNavBar: View {
                 )
         }
 #else
-        shape
-            .fill(.ultraThinMaterial)
-            .overlay(
-                shape.strokeBorder(
-                    LinearGradient(
-                        colors: [.white.opacity(0.55), .white.opacity(0.10), .white.opacity(0.28)],
-                        startPoint: .topLeading,
-                        endPoint: .bottomTrailing
-                    ),
-                    lineWidth: 0.9
-                )
-            )
+        refinedLiquidGlassSurface(shape: shape, isCircle: false)
 #endif
     }
 
@@ -441,24 +549,7 @@ private struct FloatingLiquidNavBar: View {
             }
         }
 #else
-        ZStack {
-            Circle().fill(.ultraThinMaterial)
-            Circle().fill(
-                LinearGradient(
-                    colors: [Color.white.opacity(0.28), Color.white.opacity(0.04), store.theme.accent.opacity(0.12)],
-                    startPoint: .topLeading,
-                    endPoint: .bottomTrailing
-                )
-            )
-            Circle().strokeBorder(
-                LinearGradient(
-                    colors: [Color.white.opacity(0.75), Color.white.opacity(0.12), Color.white.opacity(0.35)],
-                    startPoint: .topLeading,
-                    endPoint: .bottomTrailing
-                ),
-                lineWidth: 1.0
-            )
-        }
+        refinedLiquidGlassSurface(shape: Circle(), isCircle: true)
 #endif
     }
 
@@ -482,20 +573,15 @@ private struct FloatingLiquidNavBar: View {
             .fill(
                 RadialGradient(
                     colors: [
-                        Color.white.opacity(isDraggingExpanded ? 0.10 : 0.08),
-                        Color.white.opacity(isDraggingExpanded ? 0.02 : 0.04)
+                        Color.white.opacity(isDraggingExpanded ? 0.14 : 0.14),
+                        store.theme.accent.opacity(isDraggingExpanded ? 0.06 : 0.14)
                     ],
                     center: .center,
                     startRadius: 2,
                     endRadius: 46
                 )
             )
-            .background(
-                Capsule(style: .continuous)
-                    .fill(.ultraThinMaterial)
-                    .opacity(isDraggingExpanded ? 0.34 : 0.18)
-            )
-            // Liquid top-to-bottom specular meniscus
+            // Liquid top-to-bottom specular meniscus (reuses bar track backdrop blur for 120Hz smoothness)
             .overlay(
                 Capsule(style: .continuous)
                     .fill(
@@ -526,14 +612,14 @@ private struct FloatingLiquidNavBar: View {
                                     Color.white.opacity(0.95)
                                 ]
                                 : [
-                                    Color.white.opacity(0.42),
-                                    Color.white.opacity(0.10),
-                                    Color.white.opacity(0.24),
-                                    Color.white.opacity(0.42)
+                                    Color.white.opacity(0.62),
+                                    store.theme.accent.opacity(0.48),
+                                    Color.white.opacity(0.18),
+                                    Color.white.opacity(0.48)
                                 ],
                             center: .center
                         ),
-                        lineWidth: isDraggingExpanded ? 1.8 : 0.85
+                        lineWidth: isDraggingExpanded ? 1.8 : 1.0
                     )
             )
             // Soft inner caustic lip for curved glass depth
@@ -614,8 +700,7 @@ private struct FloatingLiquidNavBar: View {
             liquidGlassLensBody
                 .frame(width: pillWidth, height: pillHeight)
                 .scaleEffect(x: lensScaleX, y: lensScaleY, anchor: .center)
-                .shadow(color: isDraggingExpanded ? .black.opacity(0.42) : .clear, radius: 18, y: 8)
-                .shadow(color: isDraggingExpanded ? Color.white.opacity(0.14) : .clear, radius: 10, y: -1)
+                .shadow(color: isDraggingExpanded ? .black.opacity(0.38) : .clear, radius: 12, y: 5)
                 .offset(x: pillOffsetX)
                 .animation(isDraggingExpanded ? nil : .spring(response: 0.38, dampingFraction: 0.64), value: selectedIdx)
                 .animation(.spring(response: 0.32, dampingFraction: 0.66), value: isDraggingExpanded)
@@ -741,5 +826,55 @@ private struct DockedMiniPlayerBar: View {
         .padding(.vertical, 10)
         .xoLiquidGlass(enabled: store.glassUIEnabled, style: store.glassStyle, cornerRadius: 20)
         .shadow(color: .black.opacity(0.45), radius: 14, y: 6)
+    }
+}
+
+private struct QuickTrailerPreviewSheet: View {
+    @EnvironmentObject private var store: NuvioXOStore
+    @Environment(\.dismiss) private var dismiss
+    let item: MetaPreview
+
+    @State private var trailerKey: String? = nil
+    @State private var isLoading: Bool = true
+
+    var body: some View {
+        NavigationStack {
+            ZStack {
+                Color.black.ignoresSafeArea()
+                if isLoading {
+                    ProgressView("Loading trailer…")
+                        .tint(.white)
+                        .foregroundStyle(.white)
+                } else if let key = trailerKey, !key.isEmpty {
+                    YouTubeAutoplayEmbedView(videoKey: key, isMuted: false)
+                        .aspectRatio(16 / 9, contentMode: .fit)
+                        .padding(.horizontal, 12)
+                } else {
+                    VStack(spacing: 8) {
+                        Image(systemName: "film.slash")
+                            .font(.title2)
+                            .foregroundStyle(.secondary)
+                        Text("No trailer found for \(item.name).")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            }
+            .navigationTitle(item.name)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("Done") { dismiss() }
+                }
+            }
+        }
+        .presentationDetents([.medium])
+        .preferredColorScheme(.dark)
+        .task(id: item.stableKey) {
+            isLoading = true
+            let details = await store.fetchDetails(for: item)
+            trailerKey = details?.primaryYouTubeTrailerId
+            isLoading = false
+        }
     }
 }

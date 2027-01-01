@@ -57,7 +57,7 @@ struct LibraryView: View {
                 }
             } else {
                 ScrollView {
-                    VStack(alignment: .leading, spacing: 14) {
+                    LazyVStack(alignment: .leading, spacing: 14) {
                         if segment == .saved || segment == .watching || segment == .watched {
                             watchStatsCard
                         }
@@ -431,41 +431,62 @@ struct LibraryView: View {
                 .padding(.horizontal, 16)
                 .padding(.top, 6)
 
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 4) {
-                    ForEach(LibrarySegment.allCases) { seg in
-                        let isSelected = segment == seg
-                        Button {
-                            guard segment != seg else { return }
-                            XOHaptics.selection()
-                            withAnimation(.spring(response: 0.28, dampingFraction: 0.82)) {
-                                segment = seg
-                            }
-                        } label: {
-                            Text(seg.rawValue)
-                                .font(.subheadline.weight(isSelected ? .semibold : .medium))
-                                .foregroundStyle(isSelected ? .white : .white.opacity(0.68))
-                                .fixedSize(horizontal: true, vertical: false)
-                                .padding(.horizontal, 13)
-                                .padding(.vertical, 7)
-                                .background {
-                                    if isSelected {
-                                        Capsule()
-                                            .fill(Color.white.opacity(0.20))
-                                            .overlay(
-                                                Capsule().strokeBorder(Color.white.opacity(0.24), lineWidth: 0.6)
-                                            )
-                                            .matchedGeometryEffect(id: "libraryTabPill", in: libraryTabNamespace)
-                                    }
+            ScrollViewReader { proxy in
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        ForEach(LibrarySegment.allCases) { seg in
+                            let isSelected = segment == seg
+                            Button {
+                                guard segment != seg else { return }
+                                XOHaptics.selection()
+                                withAnimation(.spring(response: 0.34, dampingFraction: 0.86)) {
+                                    segment = seg
+                                    proxy.scrollTo(seg.id, anchor: .center)
                                 }
+                            } label: {
+                                Text(seg.rawValue)
+                                    .font(.footnote.weight(isSelected ? .semibold : .medium))
+                                    .foregroundStyle(isSelected ? .white : .white.opacity(0.68))
+                                    .lineLimit(1)
+                                    .fixedSize(horizontal: true, vertical: false)
+                                    .padding(.horizontal, 14)
+                                    .padding(.vertical, 8)
+                                    .background {
+                                        if isSelected {
+                                            Capsule()
+                                                .fill(store.theme.accent.opacity(0.28))
+                                                .overlay(
+                                                    Capsule().strokeBorder(store.theme.accent.opacity(0.55), lineWidth: 0.85)
+                                                )
+                                                .matchedGeometryEffect(id: "libraryTabPill", in: libraryTabNamespace)
+                                        } else {
+                                            Capsule()
+                                                .fill(Color.white.opacity(0.07))
+                                                .overlay(
+                                                    Capsule().strokeBorder(Color.white.opacity(0.12), lineWidth: 0.65)
+                                                )
+                                        }
+                                    }
+                            }
+                            .buttonStyle(.plain)
+                            .id(seg.id)
                         }
-                        .buttonStyle(.plain)
                     }
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 2)
                 }
-                .padding(4)
-                .background(.ultraThinMaterial, in: Capsule())
-                .overlay(Capsule().strokeBorder(Color.white.opacity(0.14), lineWidth: 0.6))
-                .padding(.horizontal, 16)
+                .mask(
+                    LinearGradient(
+                        stops: [
+                            .init(color: .clear, location: 0.0),
+                            .init(color: .black, location: 0.03),
+                            .init(color: .black, location: 0.93),
+                            .init(color: .clear, location: 1.0)
+                        ],
+                        startPoint: .leading,
+                        endPoint: .trailing
+                    )
+                )
             }
         }
     }

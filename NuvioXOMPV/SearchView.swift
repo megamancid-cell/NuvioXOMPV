@@ -578,7 +578,12 @@ struct SearchView: View {
                         .padding(16)
                         .padding(.bottom, 100)
                     }
-                    .scrollDismissesKeyboard(.interactively)
+                    .scrollDismissesKeyboard(.immediately)
+                    .simultaneousGesture(
+                        DragGesture(minimumDistance: 8).onChanged { _ in
+                            UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+                        }
+                    )
                     .xoTrackScrollCollapse()
                 }
             }
@@ -692,7 +697,7 @@ struct SearchView: View {
 
     private var discoveryFeed: some View {
         ScrollView(showsIndicators: false) {
-            VStack(alignment: .leading, spacing: 22) {
+            LazyVStack(alignment: .leading, spacing: 22) {
                 if !searchHistory.isEmpty {
                     recentSearchesSection
                 }
@@ -852,7 +857,12 @@ struct SearchView: View {
             .padding(.top, 4)
             .padding(.bottom, 118)
         }
-        .scrollDismissesKeyboard(.interactively)
+        .scrollDismissesKeyboard(.immediately)
+        .simultaneousGesture(
+            DragGesture(minimumDistance: 8).onChanged { _ in
+                UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+            }
+        )
         .xoTrackScrollCollapse()
     }
 
@@ -1541,7 +1551,7 @@ struct SearchView: View {
                 maxRuntime: mood.maxRuntime,
                 minVoteAverage: mood.minVote,
                 sortBy: "popularity.desc",
-                maxPages: 3,
+                maxPages: 5,
                 credential: cred,
                 language: store.tmdbLanguage
             )
@@ -1578,8 +1588,8 @@ struct SearchView: View {
         if !cred.isEmpty {
             var combined: [MetaPreview] = []
             var seen = Set<String>()
-            if !seriesOnly {
-                let movieItems = await MetadataProviderService.shared.fetchDiscoverCatalog(
+            async let movieTask: [MetaPreview] = !seriesOnly
+                ? MetadataProviderService.shared.fetchDiscoverCatalog(
                     mediaType: "movie",
                     genreIds: movieGenres,
                     providerId: selectedProvider?.tmdbProviderId,
@@ -1588,29 +1598,30 @@ struct SearchView: View {
                     maxRuntime: maxRuntime,
                     minVoteAverage: minVote,
                     sortBy: sort,
-                    maxPages: movieOnly ? 5 : 3,
+                    maxPages: movieOnly ? 6 : 4,
                     credential: cred,
                     language: store.tmdbLanguage
                 )
-                for item in movieItems where seen.insert(item.stableKey).inserted {
-                    combined.append(item)
-                }
-            }
-            if !movieOnly {
-                let tvItems = await MetadataProviderService.shared.fetchDiscoverCatalog(
+                : []
+            async let tvTask: [MetaPreview] = !movieOnly
+                ? MetadataProviderService.shared.fetchDiscoverCatalog(
                     mediaType: "series",
                     genreIds: tvGenres,
                     providerId: selectedProvider?.tmdbProviderId,
                     yearRange: range,
                     minVoteAverage: minVote,
                     sortBy: sort,
-                    maxPages: seriesOnly ? 5 : 3,
+                    maxPages: seriesOnly ? 6 : 4,
                     credential: cred,
                     language: store.tmdbLanguage
                 )
-                for item in tvItems where seen.insert(item.stableKey).inserted {
-                    combined.append(item)
-                }
+                : []
+            let (movieItems, tvItems) = await (movieTask, tvTask)
+            for item in movieItems where seen.insert(item.stableKey).inserted {
+                combined.append(item)
+            }
+            for item in tvItems where seen.insert(item.stableKey).inserted {
+                combined.append(item)
             }
             if !combined.isEmpty {
                 browseResults = combined.filter { passesQuickPills($0, pills: selectedQuickPills) }

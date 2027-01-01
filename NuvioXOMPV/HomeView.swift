@@ -218,6 +218,7 @@ struct HomeView: View {
             if store.serviceBackdrops.isEmpty {
                 Task { await store.loadStreamingServiceBackdropsIfNeeded() }
             }
+            store.prefetchTopStreamingServices()
         }
         .onDisappear {
             heroTrailerTask?.cancel()
@@ -1335,7 +1336,7 @@ struct StreamingServiceDetailView: View {
             )
 
             ScrollView {
-                VStack(alignment: .leading, spacing: 22) {
+                LazyVStack(alignment: .leading, spacing: 22) {
                     bannerHeader
 
                     if isLoading {
@@ -1354,10 +1355,18 @@ struct StreamingServiceDetailView: View {
                                             Text(section.title)
                                                 .font(.title3.bold())
                                                 .foregroundStyle(.white)
-                                            if store.showCatalogSourceLabels {
-                                                Text(section.addonName)
-                                                    .font(.caption)
-                                                    .foregroundStyle(.secondary)
+                                            HStack(spacing: 6) {
+                                                if store.showCatalogSourceLabels {
+                                                    Text(section.addonName)
+                                                        .font(.caption)
+                                                        .foregroundStyle(.secondary)
+                                                }
+                                                Text("\(section.items.count) titles")
+                                                    .font(.caption2.weight(.semibold))
+                                                    .foregroundStyle(.white.opacity(0.68))
+                                                    .padding(.horizontal, 7)
+                                                    .padding(.vertical, 2)
+                                                    .background(Color.white.opacity(0.10), in: Capsule())
                                             }
                                         }
                                         Spacer()
@@ -1402,11 +1411,18 @@ struct StreamingServiceDetailView: View {
             .ignoresSafeArea(edges: .top)
         }
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar(.visible, for: .navigationBar)
         .toolbarBackground(.hidden, for: .navigationBar)
+        .xoHideTabBar()
         .task {
-            isLoading = true
-            sections = await store.fetchCatalogs(for: service)
-            isLoading = false
+            if sections.isEmpty {
+                isLoading = true
+            }
+            let loaded = await store.fetchCatalogs(for: service)
+            withAnimation(.easeOut(duration: 0.22)) {
+                sections = loaded
+                isLoading = false
+            }
         }
         .sheet(isPresented: $showXperienceSheet) {
             XperienceConnectSheet()
@@ -1569,10 +1585,18 @@ struct GenreDetailView: View {
                                             Text(section.title)
                                                 .font(.title3.bold())
                                                 .foregroundStyle(.white)
-                                            if store.showCatalogSourceLabels {
-                                                Text(section.addonName)
-                                                    .font(.caption)
-                                                    .foregroundStyle(.secondary)
+                                            HStack(spacing: 6) {
+                                                if store.showCatalogSourceLabels {
+                                                    Text(section.addonName)
+                                                        .font(.caption)
+                                                        .foregroundStyle(.secondary)
+                                                }
+                                                Text("\(section.items.count) titles")
+                                                    .font(.caption2.weight(.semibold))
+                                                    .foregroundStyle(.white.opacity(0.68))
+                                                    .padding(.horizontal, 7)
+                                                    .padding(.vertical, 2)
+                                                    .background(Color.white.opacity(0.10), in: Capsule())
                                             }
                                         }
                                         Spacer()
@@ -1617,6 +1641,7 @@ struct GenreDetailView: View {
         }
         .navigationBarTitleDisplayMode(.inline)
         .toolbarBackground(.hidden, for: .navigationBar)
+        .xoHideTabBar()
         .task {
             isLoading = true
             let loaded = await store.fetchCatalogs(for: genre)
@@ -1768,6 +1793,7 @@ struct CollectionDetailView: View {
         }
         .navigationBarTitleDisplayMode(.inline)
         .toolbarBackground(.hidden, for: .navigationBar)
+        .xoHideTabBar()
         .task {
             isLoading = true
             if let res = await store.fetchCollectionItems(collectionId: collection.id) {
@@ -1936,12 +1962,13 @@ struct CatalogGridView: View {
                             }
                         }
                     }
-                    .padding(.bottom, 84)
+                    .padding(.bottom, 32)
                 }
             }
         }
         .navigationTitle(section.title)
         .navigationBarTitleDisplayMode(.inline)
+        .xoHideTabBar()
         .onAppear {
             if !didInitialize {
                 didInitialize = true

@@ -6,6 +6,7 @@ import WebKit
 
 struct DetailsView: View {
     @EnvironmentObject private var store: NuvioXOStore
+    @Environment(\.dismiss) private var dismiss
     let preview: MetaPreview
 
     @State private var details: MetaDetails?
@@ -81,7 +82,7 @@ struct DetailsView: View {
     }
 
     var body: some View {
-        ZStack {
+        ZStack(alignment: .top) {
             AuraBackgroundView(
                 theme: store.theme,
                 enabled: store.dynamicBackgroundEnabled,
@@ -122,15 +123,19 @@ struct DetailsView: View {
 
                     VStack(alignment: .leading, spacing: 16) {
                         actionButtons
+                            .padding(.horizontal, 16)
 
                         metadataBadgesRow
+                            .padding(.horizontal, 16)
 
                         if let directors = details?.director, !directors.isEmpty {
                             creditLine(label: "Director:", value: directors.joined(separator: ", "))
+                                .padding(.horizontal, 16)
                         }
 
                         if let writers = details?.writer, !writers.isEmpty {
                             creditLine(label: "Writer:", value: writers.joined(separator: ", "))
+                                .padding(.horizontal, 16)
                         }
 
                         if let desc = details?.description ?? preview.description, !desc.isEmpty {
@@ -147,6 +152,7 @@ struct DetailsView: View {
                                 .font(.caption.weight(.semibold))
                                 .foregroundStyle(.white.opacity(0.68))
                             }
+                            .padding(.horizontal, 16)
                         }
 
                         if store.tmdbUseProductions,
@@ -248,7 +254,6 @@ struct DetailsView: View {
                             )
                         }
                     }
-                    .padding(.horizontal, 16)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.bottom, store.activeSession != nil ? 108 : 42)
                 }
@@ -256,42 +261,13 @@ struct DetailsView: View {
             .coordinateSpace(name: "detailsScroll")
             .xoTrackScrollCollapse()
             .ignoresSafeArea(edges: .top)
+
+            detailTopHeaderOverlay
         }
+        .background(DetailPopGestureEnabler())
         .navigationBarTitleDisplayMode(.inline)
-        .toolbarBackground(showPinnedNavLogo ? .visible : .hidden, for: .navigationBar)
-        .toolbarBackground(.ultraThinMaterial, for: .navigationBar)
-        .toolbar {
-            ToolbarItem(placement: .principal) {
-                if store.pinLogoOnDetailScroll && showPinnedNavLogo {
-                    Group {
-                        if let logoRaw = details?.logo ?? preview.logo,
-                           !logoRaw.isEmpty,
-                           let logoURL = URL(string: logoRaw) {
-                            AsyncImage(url: logoURL) { phase in
-                                switch phase {
-                                case .success(let img):
-                                    img
-                                        .resizable()
-                                        .scaledToFit()
-                                        .frame(maxWidth: 165, maxHeight: 30)
-                                default:
-                                    Text(activeMeta.name)
-                                        .font(.subheadline.weight(.bold))
-                                        .foregroundStyle(.white)
-                                        .lineLimit(1)
-                                }
-                            }
-                        } else {
-                            Text(activeMeta.name)
-                                .font(.subheadline.weight(.bold))
-                                .foregroundStyle(.white)
-                                .lineLimit(1)
-                        }
-                    }
-                    .transition(.opacity.combined(with: .scale(scale: 0.90)))
-                }
-            }
-        }
+        .navigationBarBackButtonHidden(true)
+        .toolbar(.hidden, for: .navigationBar)
         .onAppear {
             store.activeDetailCount += 1
             if details == nil, let cached = store.cachedDetails(for: preview) {
@@ -759,6 +735,251 @@ struct DetailsView: View {
         }
     }
 
+    // MARK: - Detail Header Overlay (Selectable Styles)
+
+    private var detailTopHeaderOverlay: some View {
+        let baseDark = store.amoledEnabled ? Color.black : store.theme.background
+        return ZStack(alignment: .top) {
+            ZStack {
+                if store.detailHeaderStyle == .borderless && showPinnedNavLogo {
+                    Rectangle()
+                        .fill(.ultraThinMaterial)
+                        .mask(
+                            LinearGradient(
+                                colors: [.black, .black.opacity(0.82), .clear],
+                                startPoint: .top,
+                                endPoint: .bottom
+                            )
+                        )
+                }
+                LinearGradient(
+                    colors: [
+                        baseDark.opacity(showPinnedNavLogo ? 0.90 : 0.42),
+                        baseDark.opacity(showPinnedNavLogo ? 0.62 : 0.16),
+                        .clear
+                    ],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
+            }
+            .frame(height: 118)
+            .allowsHitTesting(false)
+            .ignoresSafeArea(edges: .top)
+
+            Group {
+                switch store.detailHeaderStyle {
+                case .sheerCircle:
+                    separateHeaderButtons(isSquircle: false)
+                case .glassSquircle:
+                    separateHeaderButtons(isSquircle: true)
+                case .floatingCapsule:
+                    floatingCapsuleHeader
+                case .borderless:
+                    borderlessHeader
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.top, 4)
+        }
+        .animation(.spring(response: 0.30, dampingFraction: 0.86), value: showPinnedNavLogo)
+    }
+
+    private func separateHeaderButtons(isSquircle: Bool) -> some View {
+        let cornerRadius: CGFloat = isSquircle ? 12 : 20
+        let inLib = store.isInLibrary(activeMeta)
+        let rimGradient = LinearGradient(
+            colors: [
+                Color.white.opacity(0.28),
+                pageAccent.opacity(isSquircle ? 0.48 : 0.56),
+                Color.white.opacity(0.14)
+            ],
+            startPoint: .topLeading,
+            endPoint: .bottomTrailing
+        )
+
+        return HStack {
+            Button {
+                XOHaptics.light()
+                dismiss()
+            } label: {
+                Image(systemName: "chevron.left")
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .frame(width: 40, height: 40)
+                    .background(
+                        RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                            .fill(.ultraThinMaterial)
+                    )
+                    .background(
+                        RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                            .fill(Color.black.opacity(isSquircle ? 0.46 : 0.36))
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                            .strokeBorder(rimGradient, lineWidth: isSquircle ? 1.0 : 0.85)
+                    )
+            }
+            .buttonStyle(.plain)
+
+            Spacer()
+
+            pinnedHeaderLogo
+
+            Spacer()
+
+            Button {
+                XOHaptics.light()
+                store.toggleLibrary(activeMeta)
+            } label: {
+                Image(systemName: inLib ? "bookmark.fill" : "bookmark")
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(inLib ? pageAccent : .white)
+                    .frame(width: 40, height: 40)
+                    .background(
+                        RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                            .fill(.ultraThinMaterial)
+                    )
+                    .background(
+                        RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                            .fill(Color.black.opacity(isSquircle ? 0.46 : 0.36))
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                            .strokeBorder(
+                                inLib
+                                    ? LinearGradient(colors: [pageAccent.opacity(0.75), pageAccent.opacity(0.35)], startPoint: .topLeading, endPoint: .bottomTrailing)
+                                    : rimGradient,
+                                lineWidth: isSquircle ? 1.0 : 0.85
+                            )
+                    )
+            }
+            .buttonStyle(.plain)
+        }
+    }
+
+    private var floatingCapsuleHeader: some View {
+        let inLib = store.isInLibrary(activeMeta)
+        return HStack(spacing: 12) {
+            Button {
+                XOHaptics.light()
+                dismiss()
+            } label: {
+                Image(systemName: "chevron.left")
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .frame(width: 36, height: 36)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
+            Spacer()
+
+            pinnedHeaderLogo
+
+            Spacer()
+
+            Button {
+                XOHaptics.light()
+                store.toggleLibrary(activeMeta)
+            } label: {
+                Image(systemName: inLib ? "bookmark.fill" : "bookmark")
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(inLib ? pageAccent : .white)
+                    .frame(width: 36, height: 36)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(.horizontal, 6)
+        .frame(height: 44)
+        .background(Capsule().fill(.ultraThinMaterial))
+        .background(Capsule().fill(Color.black.opacity(0.42)))
+        .overlay(
+            Capsule().strokeBorder(
+                LinearGradient(
+                    colors: [
+                        Color.white.opacity(0.30),
+                        pageAccent.opacity(0.38),
+                        Color.white.opacity(0.14)
+                    ],
+                    startPoint: .topLeading,
+                    endPoint: .bottomTrailing
+                ),
+                lineWidth: 0.75
+            )
+        )
+        .shadow(color: .black.opacity(0.28), radius: 10, y: 4)
+    }
+
+    private var borderlessHeader: some View {
+        let inLib = store.isInLibrary(activeMeta)
+        return HStack {
+            Button {
+                XOHaptics.light()
+                dismiss()
+            } label: {
+                Image(systemName: "chevron.left")
+                    .font(.system(size: 19, weight: .medium))
+                    .foregroundStyle(.white)
+                    .frame(width: 38, height: 38)
+                    .contentShape(Rectangle())
+                    .shadow(color: .black.opacity(0.65), radius: 4, y: 1)
+            }
+            .buttonStyle(.plain)
+
+            Spacer()
+
+            pinnedHeaderLogo
+
+            Spacer()
+
+            Button {
+                XOHaptics.light()
+                store.toggleLibrary(activeMeta)
+            } label: {
+                Image(systemName: inLib ? "bookmark.fill" : "bookmark")
+                    .font(.system(size: 18, weight: .medium))
+                    .foregroundStyle(inLib ? pageAccent : .white)
+                    .frame(width: 38, height: 38)
+                    .contentShape(Rectangle())
+                    .shadow(color: .black.opacity(0.65), radius: 4, y: 1)
+            }
+            .buttonStyle(.plain)
+        }
+    }
+
+    @ViewBuilder
+    private var pinnedHeaderLogo: some View {
+        if store.pinLogoOnDetailScroll && showPinnedNavLogo {
+            Group {
+                if let logoRaw = details?.logo ?? preview.logo,
+                   !logoRaw.isEmpty,
+                   let logoURL = URL(string: logoRaw) {
+                    AsyncImage(url: logoURL) { phase in
+                        switch phase {
+                        case .success(let img):
+                            img
+                                .resizable()
+                                .scaledToFit()
+                                .frame(maxWidth: 165, maxHeight: 30)
+                        default:
+                            Text(activeMeta.name)
+                                .font(.subheadline.weight(.bold))
+                                .foregroundStyle(.white)
+                                .lineLimit(1)
+                        }
+                    }
+                } else {
+                    Text(activeMeta.name)
+                        .font(.subheadline.weight(.bold))
+                        .foregroundStyle(.white)
+                        .lineLimit(1)
+                }
+            }
+            .transition(.opacity.combined(with: .scale(scale: 0.90)))
+        }
+    }
+
     // MARK: - Production & Networks
 
     private func productionSection(title: String, entities: [ProductionEntity]) -> some View {
@@ -766,6 +987,7 @@ struct DetailsView: View {
             Text(title)
                 .font(.headline)
                 .foregroundStyle(.white)
+                .padding(.horizontal, 16)
 
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 12) {
@@ -806,6 +1028,7 @@ struct DetailsView: View {
                         .buttonStyle(.plain)
                     }
                 }
+                .padding(.horizontal, 16)
             }
         }
     }
@@ -817,6 +1040,7 @@ struct DetailsView: View {
             Text("Cast")
                 .font(.headline)
                 .foregroundStyle(.white)
+                .padding(.horizontal, 16)
 
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(alignment: .top, spacing: 14) {
@@ -866,6 +1090,7 @@ struct DetailsView: View {
                         .buttonStyle(.plain)
                     }
                 }
+                .padding(.horizontal, 16)
             }
         }
     }
@@ -909,6 +1134,7 @@ struct DetailsView: View {
                 }
                 Spacer()
             }
+            .padding(.horizontal, 16)
 
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 12) {
@@ -954,6 +1180,7 @@ struct DetailsView: View {
                         .buttonStyle(.plain)
                     }
                 }
+                .padding(.horizontal, 16)
             }
         }
     }
@@ -995,6 +1222,7 @@ struct DetailsView: View {
                         }
                     }
                 }
+                .padding(.horizontal, 16)
             }
         }
     }
@@ -1003,15 +1231,18 @@ struct DetailsView: View {
 
     private func relatedPosterStrip(title: String, items: [MetaPreview], showTMDBFooter: Bool) -> some View {
         VStack(alignment: .leading, spacing: 10) {
-            VStack(alignment: .leading, spacing: 4) {
-                Text(title)
-                    .font(.headline)
-                    .foregroundStyle(.white)
-                if store.accentUnderlineEnabled {
-                    RoundedRectangle(cornerRadius: 2)
-                        .fill(Color(hex: 0x0A84FF))
-                        .frame(width: 44, height: 3)
+            if !title.isEmpty {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(title)
+                        .font(.headline)
+                        .foregroundStyle(.white)
+                    if store.accentUnderlineEnabled {
+                        RoundedRectangle(cornerRadius: 2)
+                            .fill(Color(hex: 0x0A84FF))
+                            .frame(width: 44, height: 3)
+                    }
                 }
+                .padding(.horizontal, 16)
             }
 
             ScrollView(.horizontal, showsIndicators: false) {
@@ -1025,6 +1256,7 @@ struct DetailsView: View {
                         .buttonStyle(.plain)
                     }
                 }
+                .padding(.horizontal, 16)
             }
 
             if showTMDBFooter {
@@ -1034,6 +1266,7 @@ struct DetailsView: View {
                         .font(.caption2)
                         .foregroundStyle(.white.opacity(0.45))
                 }
+                .padding(.horizontal, 16)
             }
         }
     }
@@ -1045,6 +1278,7 @@ struct DetailsView: View {
             Text("Cast")
                 .font(.headline)
                 .foregroundStyle(.white)
+                .padding(.horizontal, 16)
 
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 10) {
@@ -1057,6 +1291,7 @@ struct DetailsView: View {
                             .xoLiquidGlass(enabled: store.glassUIEnabled, style: store.glassStyle, cornerRadius: 12)
                     }
                 }
+                .padding(.horizontal, 16)
             }
         }
     }
@@ -1158,6 +1393,7 @@ struct DetailsView: View {
             }
             .padding(.leading, 6)
         }
+        .padding(.horizontal, 16)
     }
 
     private var seasonSelectorRow: some View {
@@ -1168,6 +1404,7 @@ struct DetailsView: View {
                         seasonPosterCard(season)
                     }
                 }
+                .padding(.horizontal, 16)
                 .padding(.vertical, 2)
             } else {
                 LazyHStack(spacing: 8) {
@@ -1175,6 +1412,7 @@ struct DetailsView: View {
                         seasonTextPill(season)
                     }
                 }
+                .padding(.horizontal, 16)
                 .padding(.vertical, 2)
             }
         }
@@ -1281,6 +1519,7 @@ struct DetailsView: View {
                         .buttonStyle(.plain)
                     }
                 }
+                .padding(.horizontal, 16)
             }
         } else {
             LazyVStack(spacing: 12) {
@@ -1298,6 +1537,7 @@ struct DetailsView: View {
                     .buttonStyle(.plain)
                 }
             }
+            .padding(.horizontal, 16)
         }
     }
 
@@ -2605,5 +2845,31 @@ private struct SpotlightDriftModifier: ViewModifier {
 extension View {
     func xoSpotlightDrift(enabled: Bool) -> some View {
         modifier(SpotlightDriftModifier(enabled: enabled))
+    }
+}
+
+private struct DetailPopGestureEnabler: UIViewControllerRepresentable {
+    func makeUIViewController(context: Context) -> PopGestureController {
+        PopGestureController()
+    }
+
+    func updateUIViewController(_ uiViewController: PopGestureController, context: Context) {}
+
+    final class PopGestureController: UIViewController {
+        override func viewWillAppear(_ animated: Bool) {
+            super.viewWillAppear(animated)
+            enablePopGesture()
+        }
+
+        override func viewDidAppear(_ animated: Bool) {
+            super.viewDidAppear(animated)
+            enablePopGesture()
+        }
+
+        private func enablePopGesture() {
+            guard let nav = navigationController else { return }
+            nav.interactivePopGestureRecognizer?.isEnabled = nav.viewControllers.count > 1
+            nav.interactivePopGestureRecognizer?.delegate = nil
+        }
     }
 }

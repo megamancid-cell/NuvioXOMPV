@@ -95,6 +95,22 @@ struct ShuffleView: View {
             }
 
             VStack(spacing: 12) {
+                HStack(alignment: .firstTextBaseline) {
+                    Text("Shuffle")
+                        .font(.largeTitle.bold())
+                        .foregroundStyle(.white)
+                    Spacer()
+                    Text("\(filteredPool.count) matches")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.white.opacity(0.68))
+                        .monospacedDigit()
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5)
+                        .background(Color.white.opacity(0.08), in: Capsule())
+                }
+                .padding(.horizontal, 16)
+                .padding(.top, 8)
+
                 Picker("Category", selection: $category) {
                     ForEach(ShuffleCategory.allCases) { cat in
                         Text(cat.rawValue).tag(cat)
@@ -133,98 +149,99 @@ struct ShuffleView: View {
                     .padding(.horizontal, 16)
                 }
 
-                // Min rating + Unwatched filter strip + count
-                HStack(spacing: 8) {
-                    Menu {
-                        ForEach(ratingOptions, id: \.value) { opt in
-                            Button {
-                                minRating = opt.value
-                                seenKeys.removeAll()
-                            } label: {
-                                if minRating == opt.value {
-                                    Label("Rating: \(opt.label)", systemImage: "checkmark")
-                                } else {
-                                    Text("Rating: \(opt.label)")
+                // Single-line scrollable filter strip (prevents awkward pill wrapping)
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        Menu {
+                            ForEach(ratingOptions, id: \.value) { opt in
+                                Button {
+                                    minRating = opt.value
+                                    seenKeys.removeAll()
+                                } label: {
+                                    if minRating == opt.value {
+                                        Label("Rating: \(opt.label)", systemImage: "checkmark")
+                                    } else {
+                                        Text("Rating: \(opt.label)")
+                                    }
                                 }
                             }
+                        } label: {
+                            HStack(spacing: 5) {
+                                Image(systemName: "star.fill")
+                                    .font(.caption2)
+                                    .foregroundStyle(.yellow)
+                                Text(minRating > 0 ? String(format: "%.1f+", minRating) : "Any Rating")
+                                    .font(.caption.weight(.semibold))
+                                    .lineLimit(1)
+                                Image(systemName: "chevron.down")
+                                    .font(.system(size: 9, weight: .bold))
+                                    .opacity(0.7)
+                            }
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 7)
+                            .background(Color.white.opacity(0.10), in: Capsule())
+                            .overlay(Capsule().strokeBorder(Color.white.opacity(0.16), lineWidth: 0.6))
+                            .fixedSize(horizontal: true, vertical: false)
                         }
-                    } label: {
-                        HStack(spacing: 4) {
-                            Image(systemName: "star.fill")
-                                .font(.caption2)
-                                .foregroundStyle(.yellow)
-                            Text(minRating > 0 ? String(format: "%.1f+", minRating) : "Any Rating")
-                                .font(.caption.weight(.semibold))
-                            Image(systemName: "chevron.down")
-                                .font(.system(size: 9, weight: .bold))
-                                .opacity(0.7)
-                        }
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 6)
-                        .background(Color.white.opacity(0.10), in: Capsule())
-                        .overlay(Capsule().strokeBorder(Color.white.opacity(0.16), lineWidth: 0.6))
-                    }
 
-                    Button {
-                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                        unwatchedOnly.toggle()
-                        seenKeys.removeAll()
-                    } label: {
-                        HStack(spacing: 4) {
-                            Image(systemName: unwatchedOnly ? "eye.slash.fill" : "eye")
-                                .font(.caption2)
-                            Text("Unwatched")
-                                .font(.caption.weight(.semibold))
-                        }
-                        .foregroundStyle(unwatchedOnly ? .black : .white)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 6)
-                        .background(unwatchedOnly ? Color.white : Color.white.opacity(0.10), in: Capsule())
-                        .overlay(Capsule().strokeBorder(unwatchedOnly ? Color.clear : Color.white.opacity(0.16), lineWidth: 0.6))
-                    }
-                    .buttonStyle(.plain)
-
-                    Menu {
-                        Button("No 2nd Vibe") {
-                            secondGenre = "None"
+                        Button {
+                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                            unwatchedOnly.toggle()
                             seenKeys.removeAll()
+                        } label: {
+                            HStack(spacing: 5) {
+                                Image(systemName: unwatchedOnly ? "eye.slash.fill" : "eye")
+                                    .font(.caption2)
+                                Text("Unwatched")
+                                    .font(.caption.weight(.semibold))
+                                    .lineLimit(1)
+                            }
+                            .foregroundStyle(unwatchedOnly ? .black : .white)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 7)
+                            .background(unwatchedOnly ? Color.white : Color.white.opacity(0.10), in: Capsule())
+                            .overlay(Capsule().strokeBorder(unwatchedOnly ? Color.clear : Color.white.opacity(0.16), lineWidth: 0.6))
+                            .fixedSize(horizontal: true, vertical: false)
                         }
-                        ForEach(moods.filter { $0 != "All" && $0 != selectedGenre }, id: \.self) { mood in
-                            Button {
-                                secondGenre = mood
+                        .buttonStyle(.plain)
+
+                        Menu {
+                            Button("No 2nd Vibe") {
+                                secondGenre = "None"
                                 seenKeys.removeAll()
-                            } label: {
-                                if secondGenre == mood {
-                                    Label("+ \(mood)", systemImage: "checkmark")
-                                } else {
-                                    Text("+ \(mood)")
+                            }
+                            ForEach(moods.filter { $0 != "All" && $0 != selectedGenre }, id: \.self) { mood in
+                                Button {
+                                    secondGenre = mood
+                                    seenKeys.removeAll()
+                                } label: {
+                                    if secondGenre == mood {
+                                        Label("+ \(mood)", systemImage: "checkmark")
+                                    } else {
+                                        Text("+ \(mood)")
+                                    }
                                 }
                             }
+                        } label: {
+                            HStack(spacing: 5) {
+                                Image(systemName: "plus.circle.fill")
+                                    .font(.caption2)
+                                    .foregroundStyle(store.theme.accent)
+                                Text(secondGenre == "None" ? "Blend" : "+ \(secondGenre)")
+                                    .font(.caption.weight(.semibold))
+                                    .lineLimit(1)
+                            }
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 7)
+                            .background(secondGenre == "None" ? Color.white.opacity(0.10) : store.theme.accent.opacity(0.28), in: Capsule())
+                            .overlay(Capsule().strokeBorder(Color.white.opacity(0.16), lineWidth: 0.6))
+                            .fixedSize(horizontal: true, vertical: false)
                         }
-                    } label: {
-                        HStack(spacing: 4) {
-                            Image(systemName: "plus.circle.fill")
-                                .font(.caption2)
-                                .foregroundStyle(store.theme.accent)
-                            Text(secondGenre == "None" ? "Blend" : "+ \(secondGenre)")
-                                .font(.caption.weight(.semibold))
-                        }
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 6)
-                        .background(secondGenre == "None" ? Color.white.opacity(0.10) : store.theme.accent.opacity(0.28), in: Capsule())
-                        .overlay(Capsule().strokeBorder(Color.white.opacity(0.16), lineWidth: 0.6))
                     }
-
-                    Spacer()
-
-                    Text("\(filteredPool.count) matches")
-                        .font(.caption2.weight(.medium))
-                        .foregroundStyle(.secondary)
-                        .monospacedDigit()
+                    .padding(.horizontal, 16)
                 }
-                .padding(.horizontal, 16)
 
                 Spacer(minLength: 4)
 
@@ -236,7 +253,7 @@ struct ShuffleView: View {
                         } label: {
                             PosterCardView(
                                 item: picked,
-                                width: 186,
+                                width: 172,
                                 isWatched: store.isWatched(picked),
                                 dimIfWatched: false
                             )
@@ -255,7 +272,7 @@ struct ShuffleView: View {
                                     if abs(value.translation.width) > 95 {
                                         rollNext()
                                     }
-                                    withAnimation(.spring(response: 0.30, dampingFraction: 0.80)) {
+                                    withAnimation(.spring(response: 0.34, dampingFraction: 0.84)) {
                                         dragOffset = .zero
                                     }
                                 }
@@ -333,10 +350,10 @@ struct ShuffleView: View {
                     }
                 }
                 .padding(.horizontal, 20)
-                .padding(.bottom, store.activeSession != nil ? 168 : 108)
+                .padding(.bottom, store.activeSession != nil ? 162 : 98)
             }
         }
-        .navigationTitle("Shuffle")
+        .toolbar(.hidden, for: .navigationBar)
     }
 
     private func rollNext() {
@@ -356,7 +373,7 @@ struct ShuffleView: View {
         }
         guard let next = candidates.randomElement() else { return }
         seenKeys.insert(next.stableKey)
-        withAnimation(.spring(response: 0.36, dampingFraction: 0.78)) {
+        withAnimation(.spring(response: 0.34, dampingFraction: 0.84)) {
             picked = next
         }
     }

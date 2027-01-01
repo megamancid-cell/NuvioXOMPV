@@ -199,7 +199,7 @@ struct LayoutSettingsView: View {
                                 .font(.caption)
                                 .foregroundStyle(.white.opacity(0.65))
                             HStack(spacing: 8) {
-                                ForEach(["Obsidian Glass", "Cinema Curtain", "Minimal", "Instant"], id: \.self) { themeName in
+                                ForEach(["Aura Glass", "Liquid Halo", "Horizon Glow", "Instant"], id: \.self) { themeName in
                                     let selected = store.introSplashTheme == themeName
                                     Button {
                                         store.introSplashTheme = themeName

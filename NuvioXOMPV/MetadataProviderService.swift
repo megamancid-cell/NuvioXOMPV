@@ -1033,6 +1033,13 @@ actor MetadataProviderService {
         return mapTMDBSearchResults(decoded.results ?? [], fallbackType: "movie")
     }
 
+    private struct DiscoverCacheEntry {
+        let timestamp: Date
+        let items: [MetaPreview]
+    }
+    private var discoverCache: [String: DiscoverCacheEntry] = [:]
+    private let discoverCacheTTL: TimeInterval = 600
+
     func fetchDiscoverCatalog(
         mediaType: String = "movie",
         genreIds: [Int] = [],
@@ -1075,23 +1082,45 @@ actor MetadataProviderService {
             baseItems.append(URLQueryItem(name: "vote_average.gte", value: String(format: "%.1f", minVoteAverage)))
         }
         let pageCount = max(1, min(maxPages, 6))
+        let cacheKey = "\(pathType)|\(pageCount)|" + baseItems.map { "\($0.name)=\($0.value ?? "")" }.joined(separator: "&")
+        if let cached = discoverCache[cacheKey], Date().timeIntervalSince(cached.timestamp) < discoverCacheTTL {
+            return cached.items
+        }
+        var pageResults: [(Int, [MetaPreview])] = []
+        await withTaskGroup(of: (Int, [MetaPreview]).self) { group in
+            for page in 1...pageCount {
+                var pageItems = baseItems
+                pageItems.append(URLQueryItem(name: "page", value: String(page)))
+                group.addTask {
+                    guard let req = await self.buildTMDBRequest(path: "/discover/\(pathType)", queryItems: pageItems, rawCredential: credential),
+                          let (data, resp) = try? await URLSession.shared.data(for: req),
+                          (resp as? HTTPURLResponse)?.statusCode == 200,
+                          let decoded = try? JSONDecoder().decode(TMDBSearchResponse.self, from: data) else {
+                        return (page, [])
+                    }
+                    let mapped = await self.mapTMDBSearchResults(decoded.results ?? [], fallbackType: pathType)
+                    return (page, mapped)
+                }
+            }
+            for await res in group {
+                if !res.1.isEmpty {
+                    pageResults.append(res)
+                }
+            }
+        }
         var seen = Set<String>()
         var combined: [MetaPreview] = []
-        for page in 1...pageCount {
-            var pageItems = baseItems
-            pageItems.append(URLQueryItem(name: "page", value: String(page)))
-            guard let req = buildTMDBRequest(path: "/discover/\(pathType)", queryItems: pageItems, rawCredential: credential),
-                  let (data, resp) = try? await URLSession.shared.data(for: req),
-                  (resp as? HTTPURLResponse)?.statusCode == 200,
-                  let decoded = try? JSONDecoder().decode(TMDBSearchResponse.self, from: data) else {
-                break
-            }
-            let mapped = mapTMDBSearchResults(decoded.results ?? [], fallbackType: pathType)
-            if mapped.isEmpty { break }
-            for item in mapped where seen.insert(item.stableKey).inserted {
+        for (_, items) in pageResults.sorted(by: { $0.0 < $1.0 }) {
+            for item in items where seen.insert(item.stableKey).inserted {
                 combined.append(item)
             }
-            if page >= (decoded.totalPages ?? page) { break }
+        }
+        if !combined.isEmpty {
+            if discoverCache.count > 120 {
+                let oldest = discoverCache.min(by: { $0.value.timestamp < $1.value.timestamp })?.key
+                if let oldest { discoverCache.removeValue(forKey: oldest) }
+            }
+            discoverCache[cacheKey] = DiscoverCacheEntry(timestamp: Date(), items: combined)
         }
         return combined
     }
